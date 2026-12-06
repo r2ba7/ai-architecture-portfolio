@@ -2,7 +2,7 @@
 
 See the [Internal Operations Assistant Architecture Diagram](../../diagrams/Assignment%205/Internal%20Operations%20Assistant%20(with%20Tools)%202.png).
 
-## 2
+### 2
 #### 2.1 Security
 
 - **Ingestion Security:** Apply file validation, malware scanning, content inspection, PII detection, and chunk/metadata validation before indexing documents.
