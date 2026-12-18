@@ -1,0 +1,29 @@
+Instructions
+Goal: Build directly on your Session 4 Mini Project by evolving your logical Ingestion & Inference flows into a production-minded Service Deployment Architecture with multi-turn Chat History & Context Engineering, applying the four perspectives from Session 5.
+
+(Didn't finish Session 4? Pick any one of the four Session 4 RAG use cases—E-Commerce Policy Assistant, Arabic Scanned-Document Q&A, Public Portal Bot, or Internal Operations Assistant—and build the deployment view directly.)
+
+Instructions
+1. Evolve Your Session 4 Diagram into a Service Deployment View
+Take your Session 4 draw.io pipeline and redraw it as a deployable service architecture (keeping identical component names across both diagrams for team clarity):
+
+Core Services: Separate the Ingestion Service from the Query (RAG) Service, and extract a Shared Embedding Service (or point both paths to a shared hosted embedding endpoint).
+Data Stores: Show Object Storage, your Vector DB (Qdrant/Milvus/etc.), and add a Relational SQL Chatbot DB to persist multi-turn conversation turns keyed by conversation_id.
+LLM & Availability Layer: Show your LLM Provider / Private Cloud Cluster and decide whether to add an internal LLM Gateway (Provider Adapters) with health-check-triggered failover (e.g., Groq → Qwen) plus a rule-based outage fallback when the Vector DB is unavailable.
+2. Run a 4-Perspective Architectural Review
+Write concise bullet points explaining how your deployment addresses each cross-cutting perspective:
+
+Security (Cross-Functional): How do you keep PDPL/PII data out of the RAG pipeline (e.g., collaborating with Data Engineering for upstream hash-on-write before ingestion vs. runtime masking) and enforce in-country hosting?
+Performance: Why did you split Ingestion, Query, and Embedding given your expected document volume and query SLA? Also note how you budget GPU VRAM for both static model weights and dynamic per-query KV-Cache growth.
+Availability: What happens if your Vector DB goes down (token-free rule-based fallback for RAG queries while keeping non-RAG queries running), and how do health checks/alerts trigger failover if your LLM provider goes down?
+Evolution: How does your service boundary design let future AI apps reuse your Embedding Service or swap LLM providers without rewriting core business logic?
+3. Design Your Multi-Turn Context Engineering Flow
+Document two concrete runtime decisions for multi-turn conversations:
+
+Chat History Strategy: Choose and justify Sliding Window, Threshold-Based Summarization, or Hybrid (Sliding Window + Compaction) with a concrete threshold (e.g., last 5–10 turns verbatim, summarize older turns) so you avoid both token waste/meaning distortion on short chats and context overflow on long chats.
+Query Rewriting & Conflict Handling: Explain how your Query Service decomposes compound queries or synthesizes a standalone query from chat history (instead of embedding raw transcripts), and how it handles conflicting turns (clarification prompt + Cross-Encoder reranking).
+4. Optional Bonus — Day-1 vs. Scale-Up Check
+List 1–2 components you would intentionally defer on Day 1 to avoid over-engineering (e.g., full multi-adapter LLM Gateway or dedicated Vector DB if an existing enterprise store suffices), along with the exact business/scale trigger that justifies adding them later.
+Deliverable
+One draw.io Deployment Diagram (building on your Session 4 use case) + half to one page of notes (max 1.5 pages total).
+Share your work on the Telegram group and be ready to screen-share and discuss your architectural trade-offs at the start of Session 6

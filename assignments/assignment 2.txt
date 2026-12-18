@@ -1,0 +1,20 @@
+Instructions
+Project: Use-Case Flow Views for the Marketing Automation System
+
+Instructions: Pick one personalization use case. Each team takes a different one, inspired by Amazon or Noon. Examples:
+
+Homepage recommendations for a returning user
+Cold-start first visit
+“Frequently bought together” at checkout
+Abandoned-cart nudge on WhatsApp
+Draw a sequence or data-flow diagram with one column per system, showing the action going from system to system. Use only components from the high-level architecture:
+
+Channels and API Gateway
+E-commerce service and operational DB
+CDC → Kafka → Flink
+Airflow and CDP
+Feature store and vector DB
+Recommendation engine and WhatsApp
+Separate the two paths: the real-time request path, and the background ingestion and batch path. Compare at least two solution options and pick one. For example: read precomputed top-K from the CDP or recommender DB, or query the vector DB in real time. Justify the choice by latency, cost, and load on the operational DB. Run an over-engineering check against the high-level view. List any component your flow needs that’s missing, and any component it doesn’t need. Add a latency budget per hop that meets the P95 target (optional).
+
+Deliver: One draw.io diagram per use case plus half a page of notes. Work in teams, share on the Telegram group, and discuss next session.

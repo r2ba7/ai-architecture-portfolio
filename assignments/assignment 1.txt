@@ -1,0 +1,5 @@
+Session 1 Mini Project Instructions
+
+Mini project: governance pack for the Marketing Automation with AI & Agents system. Write 2 to 5 architecture principles, each linked to a business goal. (write down whatever number of Arch principles you are comfortable with) Write 3 ADRs (Architecture Decision Records), e.g. API vs self-hosted LLM, vector DB choice, real-time vs batch: options, trade-offs, decision. Build an ARB (Architecture Review Board) checklist: security, privacy (PDPL), evals, cost, human oversight. Add one automated guardrail (CI check or agent reviewing a design against your principles) (optional).
+
+Deliver: one wiki page and one draw.io diagram, max 2 pages.

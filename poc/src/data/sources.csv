@@ -1,0 +1,6 @@
+file,title,author,source_url,license,license_url,retrieved,modified
+docs/opengov-hr-manual.pdf,OpenGov HR Manual,The OpenGov Foundation,https://github.com/opengovfoundation/hr-manual/blob/master/pdf/manual.pdf,CC0 1.0,https://creativecommons.org/publicdomain/zero/1.0/,2026-12-18,No (original PDF)
+docs/acceptable-use-policy.pdf,Acceptable Use Policy,GitLab Inc.,https://handbook.gitlab.com/handbook/people-group/acceptable-use-policy/,CC BY-SA 4.0,https://creativecommons.org/licenses/by-sa/4.0/,2026-12-18,Web page converted to PDF; text unchanged
+docs/data-classification-standard.pdf,Data Classification Standard,GitLab Inc.,https://handbook.gitlab.com/handbook/security/policies_and_standards/data-classification-standard/,CC BY-SA 4.0,https://creativecommons.org/licenses/by-sa/4.0/,2026-12-18,Web page converted to PDF; text unchanged
+docs/stripe-shop-terms.pdf,Stripe Shop Terms of Use (last updated 2020-03-02),"Stripe, Inc.",https://stripe.com/stripe-shop/legal,CC BY 4.0,https://creativecommons.org/licenses/by/4.0/,2026-12-18,Web page converted to PDF; text unchanged
+orders/northwind.db,Northwind SQLite3,jpwhite3 (based on Microsoft Northwind sample),https://github.com/jpwhite3/northwind-SQLite3,MIT,https://github.com/jpwhite3/northwind-SQLite3/blob/main/LICENSE,2026-12-18,No

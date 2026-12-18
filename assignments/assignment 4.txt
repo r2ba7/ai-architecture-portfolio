@@ -1,0 +1,26 @@
+Instructions
+1. Pick One Enterprise RAG Use Case
+Work individually or in teams. Pick one scenario (each team takes a different one):
+
+E-Commerce Policy & Refund Assistant: Answers customer questions on returns, warranties, and shipping policies from frequently updated internal manuals and help-center pages.
+Arabic Scanned-Document & Brochure Q&A Bot: Helps sales or support agents answer inquiries from a mix of digital PDFs, scanned Arabic contracts, and image-heavy promotional brochures.
+Public/Government Portal Support Bot: Answers user questions from an external official website where you have no direct database or API access (requiring scheduled crawling).
+Internal Operations Assistant (with Tools): Answers employee policy questions and integrates with internal customer/order lookup tools where unauthorized actions or data leaks are high-risk.
+2. Draw the Architecture Diagram (Two Separated Paths)
+Draw one draw.io diagram clearly separating the two flows:
+
+Path A — Offline Ingestion Flow: Sources (Digital Text/PDF, Scanned PDF + OCR, or Web Crawler) → Object Storage → Chunking & Metadata Tagging → Embedding Service → Vector DB (e.g., Qdrant / Milvus).
+Path B — Online Inference Flow: User Channel / Web App → Backend Service → RAG Service (Query Parsing & Intent Gate) → Input Safeguard → Query Embedding → Vector DB (Top-K Retrieval + Reranking) → LLM Generation (with Guardrails) → Output Safeguard → Response.
+Use only the core components discussed in Session 4—do not jump ahead to full C2 container deployment or observability dashboards.
+
+3. Document 3 Architectural Trade-Off Decisions
+In concise bullet points, compare at least two options for each decision and justify your choice based on cost, latency, accuracy, or compliance:
+
+Parsing, Chunking & Sync Strategy: Fixed-window vs. semantic/paragraph chunking, how you track document metadata IDs for updates/deletions, and how you handle hard formats (e.g., Arabic OCR or web crawling cadence).
+Embedding Compute & Retrieval Design: Single CPU vs. multi-worker CPU parallelism vs. GPU for ingestion throughput, plus how you enforce embedding-model consistency and tune Top-K retrieval.
+Cost Control & AI Harness (Guardrails): How you short-circuit small talk/off-topic queries before hitting the Vector DB/LLM, and how you prevent prompt injection, tool breaches, and PII/PDPL leaks (bidirectional Safeguard vs. prompt-only rules).
+4. Run a Feasibility & Over-Engineering Check
+MVP Scope Check: Explain whether you start as a modular monolith or split services immediately, and identify which component (if any) you would extract first once resource profiles diverge.
+Pushback Check: Identify one unrealistic requirement a stakeholder might ask for in your scenario (e.g., sub-second LLM response time or nightly full model retraining) and explain your architectural alternative.
+5. Optional Bonus
+Draft a short Admin Guardrail Config (4–5 concrete rules covering tone, document-only grounding / "I don't know" fallback, forbidden topics, and tool-access boundaries).
