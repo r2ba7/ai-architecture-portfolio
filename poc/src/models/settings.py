@@ -1,0 +1,43 @@
+"""Shared settings for the model services, read from the repo-root .env.
+
+Swapping a model is a one-line change: set the matching *_MODEL_ID / path in .env
+(or change the default here).
+"""
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[3]
+load_dotenv(ROOT / ".env")
+
+# Embedding Service (CPU)
+EMBEDDING_MODEL_ID = os.getenv("EMBEDDING_MODEL_ID", "BAAI/bge-base-en-v1.5")
+EMBEDDING_QUERY_PREFIX = os.getenv(
+    "EMBEDDING_QUERY_PREFIX", "Represent this sentence for searching relevant passages: "
+)
+EMBEDDING_PORT = int(os.getenv("EMBEDDING_PORT", "8001"))
+
+# Reranker Service (CPU)
+RERANKER_MODEL_ID = os.getenv("RERANKER_MODEL_ID", "BAAI/bge-reranker-base")
+RERANKER_PORT = int(os.getenv("RERANKER_PORT", "8002"))
+
+# Self-hosted Qwen (llama.cpp llama-server, OpenAI-compatible API)
+QWEN_GGUF_PATH = os.getenv("QWEN_GGUF_PATH", r"E:\Projects\stockastic\models\Qwen3.5-4B-Q4_K_M.gguf")
+QWEN_MODEL_NAME = os.getenv("QWEN_MODEL_NAME", "qwen3.5-4b")
+QWEN_PORT = int(os.getenv("QWEN_PORT", "8080"))
+QWEN_URL = os.getenv("QWEN_URL", f"http://127.0.0.1:{QWEN_PORT}")
+QWEN_GPU_LAYERS = os.getenv("QWEN_GPU_LAYERS", "99")  # 0 = CPU only
+QWEN_DEVICE = os.getenv("QWEN_DEVICE", "Vulkan1")  # llama-server --list-devices
+QWEN_CTX_SIZE = os.getenv("QWEN_CTX_SIZE", "8192")
+
+# Fallback: OpenRouter
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OPENROUTER_URL = os.getenv("OPENROUTER_URL", "https://openrouter.ai/api/v1")
+OPENROUTER_MODEL_ID = os.getenv("OPENROUTER_MODEL_ID", "google/gemini-3.1-flash-lite")
+
+# LLM Gateway
+GATEWAY_PORT = int(os.getenv("GATEWAY_PORT", "8003"))
+GATEWAY_HEALTH_INTERVAL_S = float(os.getenv("GATEWAY_HEALTH_INTERVAL_S", "10"))
+GATEWAY_TIMEOUT_S = float(os.getenv("GATEWAY_TIMEOUT_S", "120"))

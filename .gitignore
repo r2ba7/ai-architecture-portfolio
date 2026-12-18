@@ -50,6 +50,7 @@ dmypy.json
 !.env.example
 *.pem
 *.key
+access_token.txt
 
 # --- Logs / temp ---
 *.log
@@ -61,6 +62,10 @@ logs/
 .cache/
 chroma/
 qdrant_storage/
+# Qdrant server binary + its data
+poc/qdrant/
+# Local object storage (uploaded PDFs, chunks.json)
+poc/storage/
 
 # --- Draw.io backups ---
 *.drawio.bkp

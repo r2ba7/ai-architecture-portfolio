@@ -4,14 +4,36 @@ version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "argon2-cffi>=25.1.0",
+    "docling>=2.159.1",
+    "fastapi>=0.168.3",
+    "httpx>=0.29.0",
+    "langchain-text-splitters>=1.2.0",
+    "psycopg-pool>=3.3.4",
+    "psycopg[binary]>=3.3.10",
+    "pyjwt>=2.15.1",
+    "pymupdf>=2.3",
+    "python-dotenv>=1.2.4",
+    "python-multipart>=0.0.37",
+    "qdrant-client>=1.20.1",
+    "sentence-transformers>=6.3.0",
+    "transformers>=5.27.1",
+    "uvicorn[standard]>=0.58.0",
+]
 
 [project.scripts]
 poc = "ops_assistant:main"
+embedding-svc = "models.embedding.app:run"
+reranker-svc = "models.reranker.app:run"
+qwen-svc = "models.qwen.serve:run"
+gateway-svc = "models.llm_gateway.app:run"
+ingestion-svc = "ingestion.app:run"
+vectordb-svc = "vectordb.serve:run"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "ops_assistant"
+module-name = ["ops_assistant", "models", "ingestion", "vectordb"]
