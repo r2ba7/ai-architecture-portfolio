@@ -4,14 +4,22 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from . import background
 from .db import pool
+from .langfuse import langfuse
+from .monitor import monitor
 from .routes import auth, chat, conversations, documents
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await pool.open()
+    langfuse.start()
+    monitor.start()
     yield
+    await background.stop()
+    await monitor.stop()
+    await langfuse.stop()
     await pool.close()
 
 

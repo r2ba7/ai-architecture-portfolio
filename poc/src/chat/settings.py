@@ -34,16 +34,28 @@ ROUTE_MIN_PROBABILITY = float(os.getenv("ROUTE_MIN_PROBABILITY", "0.66"))
 SEARCH_LIMIT = int(os.getenv("SEARCH_LIMIT", "20"))  # candidates from each of dense and BM25
 RRF_K = int(os.getenv("RRF_K", "60"))  # the usual constant of reciprocal rank fusion
 RERANK_LIMIT = int(os.getenv("RERANK_LIMIT", "10"))  # fused candidates sent to the reranker
-MAX_SOURCES = int(os.getenv("MAX_SOURCES", "4"))  # matches given to the LLM
+MAX_SOURCES = int(os.getenv("MAX_SOURCES", "5"))  # passages given to the LLM, at most
+# Cross-encoder score a passage needs. A search always finds something, also when nothing fits.
+# Measured with scripts/test_chat.py: low, because a right passage in other words scores low too.
+PASSAGE_MIN_SCORE = float(os.getenv("PASSAGE_MIN_SCORE", "0.005"))
 NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))  # chunks added on each side of a winning chunk
 # A longer section can't be returned whole, so only its parts compete.
 SECTION_MAX_TOKENS = int(os.getenv("SECTION_MAX_TOKENS", "1500"))
 CONTEXT_MAX_TOKENS = int(os.getenv("CONTEXT_MAX_TOKENS", "3000"))  # all sources together
 
-# Document agent: its limits
-MAX_REWRITES = int(os.getenv("MAX_REWRITES", "2"))  # tries to find better sources
+# Questions answered before, to reuse the way to their answer (similar.py)
+QUESTIONS_COLLECTION = os.getenv("QUESTIONS_COLLECTION", "answered_questions")
+EMBEDDING_DIM = ingestion_settings.EMBEDDING_DIM
+SIMILAR_CANDIDATES = int(os.getenv("SIMILAR_CANDIDATES", "5"))  # closest ones, for the cross-encoder
+SIMILAR_MIN_COSINE = float(os.getenv("SIMILAR_MIN_COSINE", "0.6"))
+SIMILAR_MIN_SCORE = float(os.getenv("SIMILAR_MIN_SCORE", "0.9"))  # of the cross-encoder
+
+NAMES_REFRESH_S = float(os.getenv("NAMES_REFRESH_S", "3600"))  # names to hide in stored questions
+
+# Document agent. If the first search gives no answer, the question is written in other words, once,
+# and searched again. A passage below the minimum score also counts if enough versions found it.
+REWRITES = int(os.getenv("REWRITES", "4"))  # versions, all written in one call
+MIN_VOTES = int(os.getenv("MIN_VOTES", "3"))  # of these versions and the user's own question
+VOTE_TOP = int(os.getenv("VOTE_TOP", "5"))  # a version votes for its best passages
 MAX_CORRECTIONS = int(os.getenv("MAX_CORRECTIONS", "1"))  # new answers after a rejected one
-MAX_QUESTIONS = int(os.getenv("MAX_QUESTIONS", "2"))  # rewritten questions per try
-MAX_SECTIONS_READ = int(os.getenv("MAX_SECTIONS_READ", "2"))  # sections opened per try
-OUTLINE_MAX_TOKENS = int(os.getenv("OUTLINE_MAX_TOKENS", "2000"))  # list of documents and sections
 ANSWER_MAX_TOKENS = int(os.getenv("ANSWER_MAX_TOKENS", "900"))  # answer with its quotes; its check

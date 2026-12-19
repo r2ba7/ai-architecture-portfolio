@@ -33,6 +33,15 @@ def keep_citations(text: str, allowed: set[int]) -> str:
     return re.sub(r" +([.,;])", r"\1", CITATION_RE.sub(keep, text)).strip()
 
 
+def renumber_citations(text: str, new: dict[int, int]) -> str:
+    """Give every cited source its new number."""
+
+    def renumber(match: re.Match[str]) -> str:
+        return "".join(f"[{new[n]}]" for n in map(int, match.group(1).split(",")) if n in new)
+
+    return CITATION_RE.sub(renumber, text)
+
+
 def numbers(text: str) -> set[Fraction]:
     found = {Fraction(n.replace(",", "")) for n in NUMBER_RE.findall(text)}
     return found | {Fraction(WORDS.index(w.lower())) for w in WORD_RE.findall(text)}
@@ -66,7 +75,8 @@ def evaluate(expression: str) -> Fraction:
             return -value(node.operand)
         raise ValueError(f"not plain arithmetic: {expression[:60]}")
 
-    plain = re.sub(r"(?<=\d),(?=\d{3})|[A-Za-z$%]+", "", expression)  # 1,000 and units.replace("×", "*").replace("÷", "/")
+    plain = expression.replace("×", "*").replace("÷", "/")
+    plain = re.sub(r"(?<=\d),(?=\d{3})|[A-Za-z$%]+", "", plain)  # 1,000 and units
     try:
         return value(ast.parse(plain.strip(), mode="eval").body)
     except (SyntaxError, ZeroDivisionError, RecursionError) as e:

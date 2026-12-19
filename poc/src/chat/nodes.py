@@ -21,6 +21,7 @@ class Node:
     id: str
     type: Literal["chunk", "section", "document"]
     document_id: str
+    version: int
     document_title: str
     heading_path: tuple[str, ...]  # document title first
     pages: tuple[int, ...]
@@ -41,7 +42,8 @@ class Node:
 def build_nodes(data: dict) -> dict[str, Node]:
     tree = ChunkSet.from_dict(data)
     parents = {p.node_id: p for p in tree.parents}
-    document = {"document_id": data["document_id"], "document_title": data["title"]}
+    document = {"document_id": data["document_id"], "version": data["version"],
+                "document_title": data["title"]}
 
     def with_ancestors(parent_id: str | None) -> tuple[str, ...]:
         out = []

@@ -36,23 +36,7 @@ export type DatabasePart = {
 
 export type Rating = 'good' | 'neutral' | 'bad'
 
-export type ConversationInfo = {
-  conversation_id: string
-  title: string // start of the first message
-  turns: number
-  rating: Rating | null
-  started_at: string
-  last_active_at: string
-}
-
-export type Conversation = ConversationInfo & {
-  history: (ChatReply & {
-    turn: number
-    message: string
-    failed: boolean // the reply is an error message
-    created_at: string
-  })[]
-}
+export type Feedback = 'up' | 'down'
 
 export type Audience = 'staff' | 'all'
 
@@ -167,24 +151,32 @@ export type ChatReply = {
   database: DatabasePart[] // staff only: the queries and checks behind an orders answer
 }
 
+/** What is being done, and for which part of the question. */
+export type Step = { stage: string; part: number; parts: number }
+
+/** Where an answer was saved. */
+export type Saved = {
+  conversation_id: string | null // what to continue with; null if a new one couldn't be saved
+  turn: number | null // null if the answer wasn't saved
+}
+
 type ChatEvent =
-  | { type: 'progress'; stage: string }
+  | { type: 'progress'; stage: string; part: number; parts: number }
   | { type: 'text'; text: string }
-  // conversation_id: what to continue with; null if a new conversation couldn't be saved
-  | ({ type: 'done'; conversation_id: string | null } & ChatReply)
-  | { type: 'error'; detail: string; conversation_id: string | null }
+  | ({ type: 'done' } & Saved & ChatReply)
+  | ({ type: 'error'; detail: string } & Saved)
 
 /**
  * Ask a question, in a new conversation if conversationId is null. onProgress gets each step as
- * it starts, onText each piece of the answer, onSaved the conversation to continue with (also
- * after a failed answer); the returned reply is the final one.
+ * it starts, onText each piece of the answer, onSaved where it was saved (also after a failed
+ * answer); the returned reply is the final one.
  */
 async function streamChat(
   message: string,
   conversationId: string | null,
-  onProgress: (stage: string) => void,
+  onProgress: (step: Step) => void,
   onText: (piece: string) => void,
-  onSaved: (conversationId: string | null) => void,
+  onSaved: (saved: Saved) => void,
 ): Promise<ChatReply> {
   const res = await fetch('/api/chat', {
     method: 'POST',
@@ -206,10 +198,10 @@ async function streamChat(
     buffer = lines.pop() ?? '' // the last line may not be complete yet
     for (const line of lines) {
       const event = JSON.parse(line) as ChatEvent
-      if (event.type === 'progress') onProgress(event.stage)
+      if (event.type === 'progress') onProgress(event)
       else if (event.type === 'text') onText(event.text)
       else {
-        onSaved(event.conversation_id)
+        onSaved(event)
         if (event.type === 'error') throw new Error(event.detail)
         return { reply: event.reply, sources: event.sources, database: event.database }
       }
@@ -228,10 +220,15 @@ export const api = {
   chat: streamChat,
 
   conversations: {
-    list: () => request<ConversationInfo[]>('/api/conversations'),
-    get: (id: string) => request<Conversation>(`/api/conversations/${id}`),
+    /** It can't be continued afterwards. */
+    end: (id: string) => request<void>(`/api/conversations/${id}/end`, { method: 'POST' }),
+    /** For a page that is being closed: the browser still sends it. */
+    endOnClose: (id: string) => { navigator.sendBeacon(`/api/conversations/${id}/end`) },
     rate: (id: string, rating: Rating) =>
       request<void>(`/api/conversations/${id}/rating`, { method: 'PUT', body: JSON.stringify({ rating }) }),
+    giveFeedback: (id: string, turn: number, feedback: Feedback) =>
+      request<void>(`/api/conversations/${id}/turns/${turn}/feedback`,
+        { method: 'PUT', body: JSON.stringify({ feedback }) }),
   },
 
   // Admin only: document management (forwarded to the Ingestion Service)

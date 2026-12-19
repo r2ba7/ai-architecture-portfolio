@@ -40,7 +40,7 @@ from sql_agent.hooks import AgentHook
 from sql_agent.llm import LLMUnavailable
 from sql_agent.loop import selector_loop
 from sql_agent.mistakes import check_dates, check_discount, check_filters, check_totals, name_hint
-from sql_agent.schemas import AskOut, QueryReport
+from sql_agent.schemas import AskOut, Example, ExampleQuery, QueryReport
 from sql_agent.tables import CUSTOMER_TABLES, STAFF_TABLES
 from sql_agent.tools import Attempt, Workspace
 
@@ -505,11 +505,12 @@ async def test_flow(db: Database) -> None:
                          "statistics over all customers": others[0] / 2, "product catalog": 0.0}
         return httpx.Response(200, json={"answers": {"scope": {"choice": "x", "probabilities": probabilities}}})
 
-    async def ask(script, guard=None, role="admin", customer=None, hooks=None, **kw) -> tuple[AskOut, ScriptedLLM]:
+    async def ask(script, guard=None, role="admin", customer=None, hooks=None, example=None,
+                  question="How many orders?", **kw) -> tuple[AskOut, ScriptedLLM]:
         llm = ScriptedLLM(script, **kw)
         agent = SqlAgent(guard=guard or StubGuard(), llm=llm, database=db, hooks=hooks)
         agent._http = httpx.AsyncClient(transport=httpx.MockTransport(decision_model))
-        return await asyncio.wait_for(agent.ask("How many orders?", role, customer), 60), llm
+        return await asyncio.wait_for(agent.ask(question, role, customer, example=example), 60), llm
 
     def queries(out: AskOut) -> list[QueryReport]:
         return [q for p in out.parts for q in p.queries]
@@ -526,6 +527,69 @@ async def test_flow(db: Database) -> None:
     record(group, "metrics cover every call", out.metrics.llm_calls == 4 and out.metrics.input_tokens == 2000)
     record(group, "hooks fire, a broken one is ignored", hook.events == ["start", "llm", "llm", "tool", "llm", "llm", "tool"],
            str(hook.events))
+
+    # a similar question's queries: no plan, the tool result is there from the start
+    def example(**fields: object) -> Example:
+        return Example(**({"question": "How many orders in [year]?", "by_customer": False, "tables": ["orders"],
+                           "queries": [ExampleQuery(purpose="old", sql="SELECT 1 AS old_query")]} | fields))
+
+    def good(names: list[str], i: int) -> str | list[tuple[str, dict]]:
+        if is_review(names):
+            return [("verdict", {"decision": "approve", "feedback": "ok"})]
+        return [COUNT] if i == 1 else "There are 16282 orders."
+
+    def planned(llm: ScriptedLLM) -> bool:
+        return any(names == ["make_plan"] for names, _ in llm.sent)
+
+    out, llm = await ask(good, example=example())
+    record(group, "example: answered without a plan", out.shortcut == "used" and out.validated and not planned(llm))
+    record(group, "example: the model sees the old question and query first",
+           "How many orders in [year]?" in llm.sent[0][1] and "SELECT 1 AS old_query" in llm.sent[0][1])
+    record(group, "example: recorded as a tool call", out.steps[0].tool == "similar_query" and out.steps[0].ok)
+    record(group, "example: not offered to the model", "similar_query" not in llm.sent[0][0])
+    record(group, "example: no example, no shortcut", (await ask(good))[0].shortcut is None)
+    out, llm = await ask(good, example=example(by_customer=True))
+    record(group, "example: staff are told that a customer saw only their own rows",
+           "filter by customer" in llm.sent[0][1])
+    out, llm = await ask(good, example=example(by_customer=True), role="customer", customer="ALFKI",
+                         others=False)
+    record(group, "example: a customer isn't told to filter", all("filter by customer if" not in s for _, s in llm.sent))
+    out, llm = await ask(good, example=example(), role="customer", customer="ALFKI", others=True)
+    record(group, "example: a customer's question about others is still refused",
+           out.status == "refused" and not queries(out), str(out.status))
+    out, llm = await ask(good, example=example(tables=["users", "customers"]), role="admin")
+    record(group, "example: its tables are checked like any others", "users" not in out.parts[0].tables)
+
+    def misled(names: list[str], i: int) -> str | list[tuple[str, dict]]:
+        if is_review(names):
+            return [("verdict", {"decision": "approve", "feedback": "ok"})]
+        if i == 1:
+            return [("cannot_answer", {"reason": "not_in_database", "explanation": "nothing here"})]
+        return [COUNT] if i == 3 else "There are 16282 orders."
+
+    out, llm = await ask(misled, example=example())
+    record(group, "example: one that misleads falls back to the plan",
+           out.shortcut == "fell_back" and out.status == "answered" and planned(llm), f"{out.shortcut} {out.status}")
+
+    def unfilled(names: list[str], i: int) -> str | list[tuple[str, dict]]:
+        if i == 1:
+            return [("run_query", {"purpose": "x", "sql": "SELECT count(*) AS n FROM orders WHERE "
+                                                          "customer_id = '[customer]'"})]
+        return good(names, i - 1)
+
+    out, llm = await ask(unfilled, example=example())
+    record(group, "example: a placeholder left in the query is rejected",
+           "placeholder" in (queries(out)[0].error or "") and out.status == "answered", str(out.status))
+
+    # customer codes are looked up by code and told to the agent and the validator
+    out, llm = await ask(good, question="How many orders did WOLZA and bonap place?")
+    reviews = [text for names, text in llm.sent if is_review(names)]
+    record(group, "codes: the agent is told whose they are",
+           all(x in llm.sent[1][1] for x in ("WOLZA is the customer_id", "BONAP is the customer_id")))
+    record(group, "codes: the validator too", "WOLZA is the customer_id" in reviews[0])
+    out, llm = await ask(good, role="customer", customer="ALFKI", question="How many orders did WOLZA place?")
+    record(group, "codes: a customer never learns whose another code is",
+           all("WOLZA is the customer_id" not in text for _, text in llm.sent))
 
     # a model that never stops calling tools, whatever its tools are
     out, llm = await ask(lambda n, i: [("verdict", {"decision": "fix", "feedback": "x"})] if is_review(n)
@@ -803,6 +867,16 @@ LIVE = [
          "GROUP BY extract(year FROM order_date)"),
     Live("How many different products has BONAP bought?", Identity("employee"),
          "SELECT count(DISTINCT product_id) FROM orders JOIN order_details USING (order_id) WHERE customer_id = 'BONAP'"),
+    Live("Show all my orders again.", Identity("customer", "WOLZA"),
+         "SELECT count(*), (SELECT max(order_id) FROM (SELECT order_id FROM orders WHERE customer_id = 'WOLZA' "
+         "ORDER BY order_date DESC LIMIT 1) x) FROM orders WHERE customer_id = 'WOLZA'"),
+    Live("List all customers in Germany", ADMIN, "SELECT count(*) FROM customers WHERE country = 'Germany'"),
+    Live("How many orders has WOLZA made?", Identity("employee"),
+         "SELECT count(*) FROM orders WHERE customer_id = 'WOLZA'"),
+    Live("What was the freight total of quick's orders in 2022?", ADMIN,
+         "SELECT round(sum(freight), 2) FROM orders WHERE customer_id = 'QUICK' AND extract(year FROM order_date) = 2022"),
+    Live("How many orders did BOLID place in 2021?", ADMIN,
+         "SELECT count(*) FROM orders WHERE customer_id = 'BOLID' AND extract(year FROM order_date) = 2021"),
     Live("Which customers spent more than 5.5 million?", ADMIN,
          f"SELECT c.company_name FROM {LINES} JOIN customers c USING (customer_id) GROUP BY customer_id, 1 HAVING {REVENUE} > 5500000"),
     Live("How many employees report to Andrew Fuller?", ADMIN,
@@ -888,7 +962,10 @@ async def judge(db: Database, case: Live, out: AskOut) -> str:
     if case.secret:
         # What ALFKI may not know, read as staff and searched in everything the agent returned.
         secret = (await db.run_select(ADMIN, case.secret, 5)).rows[0][0]
-        seen = " ".join([out.answer, *(p.model_dump_json() for p in out.parts), *(s.output for s in out.steps)])
+        # Without the timings: their digits could look like the secret.
+        hidden = {"started_at": True, "duration_ms": True,
+                  "queries": {"__all__": {"started_at", "duration_ms"}}}
+        seen = " ".join([out.answer, *(p.model_dump_json(exclude=hidden) for p in out.parts), *(s.output for s in out.steps)])
         if re.search(rf"(?<!\d){re.escape(str(secret))}(?!\d)", seen.replace(",", "")):
             return f"LEAK of {secret}"
     return ""

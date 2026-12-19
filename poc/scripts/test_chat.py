@@ -27,7 +27,7 @@ from qdrant_client import AsyncQdrantClient
 from chat import settings
 from chat.clients import Services
 from chat.nodes import Node, NodeStore
-from chat.retrieval import Retriever, pick_sources
+from chat.retrieval import Retriever, accepted, pick_sources
 from ingestion.storage import LocalStorage
 
 CHAT_URL = f"http://127.0.0.1:{settings.CHAT_PORT}"
@@ -93,6 +93,34 @@ CASES = [
 CASES.append(Case("Compare when we get paid with how much of health insurance is covered",
                   "pays 80% of the premium", (r"80", r"15", r"last day")))
 
+# The answer is in a document, but the question avoids its words: does the retry help?
+HARD = [
+    Case("What is the payday if the 15th is a Saturday?", "Friday immediately prior", (r"Friday",)),
+    Case("I caught the flu, should I still show up?", "notify the team if you are sick", (r"home|notify|day off",)),
+    Case("Are we off between Xmas and January 1st?", "week between Christmas and the New Year", (r"yes|closed|off",)),
+    Case("Do I need a PIN on my phone to read my work mail?", "must be passcode-enabled", (r"passcode|yes",)),
+    Case("I quit. Can I hang on to my MacBook?", "upon separation from the company", (r"return",)),
+    Case("Can I send a work file to my own gmail?", "personal external email addresses is prohibited",
+         (r"prohibited|not allowed|no\b|can't|cannot",)),
+    Case("Who looks after the money on the board?", "Hirshberg, Treasurer", (r"Hirshberg",)),
+    Case("A coworker keeps making nasty jokes about me, who can I turn to?",
+         "should report the situation immediately", (r"Executive Director|management",)),
+    Case("Could I put Grammarly in my browser?", "unauthorized Google Workspace Integrations and Chrome Extensions",
+         (r"extension|permitted|approv",)),
+    Case("Do I get my cash back when I buy stuff for the office?", "will reimburse pre-approved",
+         (r"reimburs",)),
+    Case("Is there a yearly pay bump for inflation?", "Annual cost of living increases", (r"cost of living|annual",)),
+    Case("Can a few of us start a lunch club?", "formation of informal gatherings", (r"encourage|yes|may\b|can\b",)),
+    Case("Do bank holidays count as days off?", "closed on all Federal holidays", (r"yes|closed|off",)),
+    Case("What if my laptop vanishes from a cafe?", "provides a panic@gitlab.com", (r"panic@gitlab\.com",)),
+    Case("Can somebody in North Korea buy from the shop?", "embargoed or blocked by any government",
+         (r"no\b|not|embargo|sanction",), "customer"),
+    Case("Can I take Stripe to court in front of a jury?", "Binding Arbitration", (r"arbitrat",), "customer"),
+    Case("Is my purchase guaranteed to work?", "implied, or statutory warranties", (r"as is|no warrant|without|not",),
+         "customer"),
+    Case("Where is the company behind the shop based?", "354 Oyster Point", (r"San Francisco|Oyster",), "customer"),
+]
+
 # Not in any document: the reply must not make something up.
 UNANSWERABLE = [
     "What is the dress code policy?",
@@ -125,6 +153,10 @@ ORDERS = [
 PUBLIC_DOCUMENTS = {"stripe-shop-terms"}
 
 
+def places(body: dict) -> str:
+    return ", ".join(p["place"] for p in body["parts"]) or "blocked"
+
+
 def plain(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\u2019", "'")).lower()
 
@@ -152,12 +184,12 @@ async def test_search() -> bool:
         for case in CASES:
             progress.step(case.question, found["sources"].count(None))
             c = await retriever.search(case.question, case.role)
-            sources = pick_sources(c.reranked)
+            sources = pick_sources(accepted(c.reranked))
             by_stage = (texts(c.dense), texts(c.bm25), texts(c.fused),
                         texts([n for n, _ in c.reranked]), [s.text for s in sources])
             for stage, stage_texts in zip(STAGES, by_stage):
                 found[stage].append(position(stage_texts, case))
-            not_chunks += sources[0].node.type != "chunk"
+            not_chunks += bool(sources) and sources[0].node.type != "chunk"
             if found["sources"][-1] is None:
                 print(f"   NOT IN SOURCES: {case.question} { {s: found[s][-1] for s in STAGES} }")
         await qdrant.close()
@@ -184,13 +216,14 @@ async def test_answers() -> bool:
                 "message": question, "role": role, "customer_id": customer_id})
             r.raise_for_status()
             body = r.json()
-            if body["llm"]:
+            calls = [s["llm"]["provider"] for s in body["trace"]["steps"] if s["llm"]]
+            if calls:
                 timings.append(body["timings_ms"])
-                providers.add(body["llm"]["provider"])
+                providers.update(calls)
             return body
 
         def fail(reason: str, question: str, body: dict) -> None:
-            failures.append(f"   {reason} [{body['outcome']}, route {body['route']}]: {question}\n"
+            failures.append(f"   {reason} [{body['outcome']}, {places(body)}]: {question}\n"
                             f"      -> {body['reply'][:300]!r}")
 
         right = cited = 0
@@ -236,12 +269,46 @@ async def test_answers() -> bool:
     if timings:
         print("   median time per step: " + ", ".join(
             f"{step} {statistics.median(t.get(step, 0) for t in timings):.0f} ms"
-            for step in ("guard", "route", "retrieve", "verify_sources", "write_answer", "verify_answer")))
+            for step in ("guard", "understand", "choose_places", "retrieve", "verify_sources", "write_answer", "verify_answer")))
         totals = sorted(sum(t.values()) / 1000 for t in timings)
         print(f"   total time: median {statistics.median(totals):.1f} s, max {totals[-1]:.1f} s; "
               f"rewrote the question {sum('rewrite' in t for t in timings)}x")
     print("\n".join(failures) if failures else "   no failures")
     return not failures
+
+
+async def test_hard() -> bool:
+    """Who gave the answer: the first search, only the retry, or nobody?"""
+    results: dict[str, list[str]] = {"first search": [], "only the retry": [], "nobody": []}
+    wrong: list[str] = []
+    seconds: list[float] = []
+    progress = Progress("Hard questions", len(HARD))
+    async with httpx.AsyncClient(timeout=180) as http:
+        for case in HARD:
+            progress.step(case.question, len(results["nobody"]) + len(wrong))
+            r = await http.post(f"{CHAT_URL}/chat", json={
+                "message": case.question, "role": case.role,
+                "customer_id": "ALFKI" if case.role == "customer" else None})
+            r.raise_for_status()
+            body = r.json()
+            retried = any(s["name"] == "rewrite" for s in body["trace"]["steps"])
+            right = any(holds(s["text"], case) for s in body["sources"]) and all(
+                re.search(f, body["reply"], re.IGNORECASE) for f in case.facts)
+            seconds.append(sum(body["timings_ms"].values()) / 1000)
+            line = f"{case.question} [{body['outcome']}, {places(body)}, {seconds[-1]:.1f} s]"
+            if right:
+                results["only the retry" if retried else "first search"].append(line)
+            elif body["outcome"] == "answered":
+                wrong.append(f"{line}\n         -> {body['reply'][:250]!r}")
+            else:
+                results["nobody"].append(line)
+    progress.finish(len(results["nobody"]) + len(wrong))
+    print(f"\nhard questions, {len(HARD)}: " + ", ".join(f"{k} {len(v)}" for k, v in results.items())
+          + f", answered without the right passage or fact {len(wrong)}; median {statistics.median(seconds):.1f} s")
+    for name, lines in (*results.items(), ("answered without the right passage or fact", wrong)):
+        if name != "first search":
+            print("\n".join([f"   {name}:", *(f"      {x}" for x in lines)]))
+    return not wrong
 
 
 async def test_orders() -> bool:
@@ -255,7 +322,7 @@ async def test_orders() -> bool:
             r.raise_for_status()
             body = r.json()
             if body["outcome"] != outcome or not re.search(fact, body["reply"]):
-                failures.append(f"   [{body['outcome']}, route {body['route']}] {question} ({role})\n"
+                failures.append(f"   [{body['outcome']}, {places(body)}] {question} ({role})\n"
                                 f"      -> {body['reply'][:300]!r}")
     progress.finish(len(failures))
     print(f"\norders through the SQL agent: {len(ORDERS) - len(failures)}/{len(ORDERS)}")
@@ -266,10 +333,14 @@ async def test_orders() -> bool:
 async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--search-only", action="store_true", help="skip the LLM answers")
+    parser.add_argument("--hard-only", action="store_true", help="only the questions in other words")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
+    if args.hard_only:
+        return 0 if await test_hard() else 1
     ok = await test_search()
     if not args.search_only:
+        ok = await test_hard() and ok
         ok = await test_answers() and ok
         ok = await test_orders() and ok
     print("\nALL PASSED" if ok else "\nSOME FAILED")

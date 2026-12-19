@@ -58,6 +58,14 @@ def check_filters(query: str, question: str) -> None:
                           "sales count too. Remove that filter.")
 
 
+def check_placeholders(query: str) -> None:
+    """Raise SqlRejected if a value of a similar question's query was not filled in."""
+    for value in sqlglot.parse_one(query, read=DIALECT).find_all(exp.Literal):
+        if value.is_string and re.search(r"\[[a-z]+\]", value.this):
+            raise SqlRejected(f"'{value.this}' is only a placeholder from the earlier question. Put the "
+                              "value from the current question there, or remove that filter.")
+
+
 def name_hint(query: str, question: str) -> str:
     """Point out a text value that is almost, but not exactly, a word of the question."""
     words = set(re.findall(r"[^\W\d_]{4,}", question))

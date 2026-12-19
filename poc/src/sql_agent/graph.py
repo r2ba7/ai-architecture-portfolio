@@ -168,12 +168,26 @@ async def run_tools(
 # --- agent loop ---------------------------------------------------------------------------------
 
 
-async def agent(state: State, runtime: Run, config: RunnableConfig) -> State:
-    run = runtime.context
-    messages = state.get("messages") or [
+async def first_messages(run: RunContext) -> list[BaseMessage]:
+    messages: list[BaseMessage] = [
         SystemMessage(prompts.system_prompt(prompts.AGENT, run.work, run.today)),
         HumanMessage(prompts.task(run.question, run.work)),
     ]
+    if run.work.example:
+        # The call is always needed, so it doesn't cost the model a step of its own.
+        call = AIMessage("", tool_calls=[{"name": "similar_query", "args": {}, "id": "similar_query"}])
+        messages += [call, *await run_tools(run, "agent", call, ("similar_query",))]
+    return messages
+
+
+def max_output_tokens(work: Workspace) -> int:
+    several = work.example and len(work.example.queries) > 1
+    return settings.EXAMPLE_OUTPUT_TOKENS if several else settings.MAX_OUTPUT_TOKENS
+
+
+async def agent(state: State, runtime: Run, config: RunnableConfig) -> State:
+    run = runtime.context
+    messages = state.get("messages") or await first_messages(run)
     used = state.get("tokens_used", 0)
     room = settings.CONTEXT_TOKENS - state.get("context", settings.CONTEXT_TOKENS // 4)
     steps_left = state.get("steps_left", settings.MAX_STEPS)
@@ -184,7 +198,7 @@ async def agent(state: State, runtime: Run, config: RunnableConfig) -> State:
 
     run.on_stage("fix_answer" if state.get("revised") else stage_of(run.work))
     message = await invoke(run, "agent", messages, run.pick(AGENT_TOOLS),
-                           min(settings.MAX_OUTPUT_TOKENS, room), config)
+                           min(max_output_tokens(run.work), room), config)
     if message is None:
         return {"messages": messages, "problem": "no time left"}
     call = run.calls[-1]

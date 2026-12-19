@@ -8,6 +8,8 @@ The caller's identity is fixed in the Workspace. It is not a tool argument, so t
 neither see nor change it.
 """
 
+import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
@@ -25,7 +27,15 @@ from .database import Database, Identity, QueryResult, Table
 from .errors import explain
 from .guard_client import SqlGuard
 from .guardrails import DIALECT, SqlRejected, ValidatedQuery, validate
-from .mistakes import check_dates, check_discount, check_filters, check_totals, name_hint
+from .mistakes import (
+    check_dates,
+    check_discount,
+    check_filters,
+    check_placeholders,
+    check_totals,
+    name_hint,
+)
+from .schemas import Example
 from .tables import CUSTOMER_ROLE, tables_for
 
 ERROR = "ERROR"  # every failed tool output starts with it
@@ -44,6 +54,8 @@ class Attempt:
     error: str | None = None
     query: ValidatedQuery | None = None
     result: QueryResult | None = None
+    started_at: float = field(default_factory=time.time)
+    duration_ms: int = 0
 
 
 @dataclass
@@ -60,6 +72,8 @@ class Workspace:
     question: str = ""  # to compare names with
     attempts: list[Attempt] = field(default_factory=list)
     described: dict[str, str] = field(default_factory=dict)
+    example: Example | None = None  # for similar_query
+    codes: dict[str, str] = field(default_factory=dict)  # customer codes in the question -> company
 
     @property
     def tables(self) -> dict[str, Table]:
@@ -110,6 +124,26 @@ class Workspace:
         result = await self.database.run_select(self.identity, query, settings.SAMPLE_ROWS)
         return render(result, max_cell=30)
 
+    def similar_query(self) -> str:
+        if self.example is None:
+            return f"{ERROR}: no similar question was found."
+        queries = "\n\n".join(
+            f"-- {q.purpose or 'query'}\n{q.sql}" for q in self.example.queries)
+        asked = " ".join(self.example.question.replace("<", "(").replace(">", ")").split())
+        lines = [f"Earlier question: {asked}",
+                 "Names, codes and numbers of it are replaced by words in brackets, like [customer]."]
+        if self.example.by_customer and self.identity.role != CUSTOMER_ROLE:
+            lines.append("A customer asked it and saw only their own rows. You see every customer's rows, "
+                         "so filter by customer if the question is about one.")
+        lines += [f"Queries that answered it:\n{queries}",
+                  "Adjust them to the current question: put its own names and codes where the brackets are, "
+                  "and change dates, limits, columns, whatever is different. If it asks for something else, write your own. Then run them, because the "
+                  "results may have changed."]
+        if len(self.example.queries) > 1:
+            lines.append("Call run_query once for each one the question needs, all in the same reply. In "
+                         "your answer, give every result the user asked for.")
+        return "\n".join(lines)
+
     async def need_table(self, missing: str) -> str:
         if self.find_tables is None:
             return f"{ERROR}: you can ask for more tables only once."
@@ -129,6 +163,18 @@ class Workspace:
         names = {t.name.lower() for t in tree.find_all(exp.Table)}
         return [t for t in self.tables if t in names and t not in self.described]
 
+    async def find_codes(self) -> None:
+        """Which words of the question are customer codes? Without this, the agent and the validator
+        take a code like BONAP for a company name, find nothing and report 0 orders. A customer only
+        ever finds their own."""
+        words = sorted({w.upper() for w in re.findall(r"\b[A-Za-z]{5}\b", self.question)})
+        if not words or "customers" not in self.tables:
+            return
+        query = sql.SQL("SELECT customer_id, company_name FROM customers WHERE customer_id IN ({})").format(
+            sql.SQL(", ").join(map(sql.Literal, words))).as_string()
+        result = await self.database.run_select(self.identity, query, len(words))
+        self.codes = {row[0]: " ".join(row[1].split()) for row in result.rows}
+
     async def run_query(self, query: str, purpose: str = "") -> str:
         unseen = self._without_schema(query)
         if unseen:  # not an attempt: it could only guess the columns
@@ -143,6 +189,7 @@ class Workspace:
             check_dates(valid.written, self.catalog)
             check_discount(valid.written)
             check_filters(valid.written, self.question)
+            check_placeholders(valid.written)
         except SqlRejected as e:
             return self._failed(purpose, query, f"{ERROR}: {e}")
         if self._names_other_customer(valid.sql):
@@ -153,6 +200,7 @@ class Workspace:
         if not verdict.safe:
             return self._failed(purpose, valid.sql, f"{ERROR}: the SQL safety model flagged this query, so it "
                                 "was not run. Write it in a simpler, more direct way.")
+        started_at, start = time.time(), time.perf_counter()
         try:
             result = await self.database.run_select(self.identity, valid.sql, settings.MAX_ROWS)
         except psycopg.OperationalError as e:
@@ -161,7 +209,9 @@ class Workspace:
             return self._failed(purpose, valid.sql, explain(e, valid.sql, self.catalog, valid.tables))
         except (psycopg.Error, TimeoutError) as e:
             return self._failed(purpose, valid.sql, explain(e, valid.sql, self.catalog, valid.tables))
-        self.attempts.append(Attempt(purpose, valid.sql, query=valid, result=result))
+        self.attempts.append(Attempt(
+            purpose, valid.sql, query=valid, result=result, started_at=started_at,
+            duration_ms=round((time.perf_counter() - start) * 1000)))
         if not result.rows and self.identity.role == CUSTOMER_ROLE:
             return ("0 rows. Only this user's own rows are visible: if the question names another "
                     "company or person, call cannot_answer with other_customer_data.")
@@ -281,6 +331,11 @@ def build_tools(work: Workspace) -> dict[str, BaseTool]:
         return await work.need_table(missing)
 
     @tool
+    def similar_query() -> str:
+        """A similar question from the past, with the queries that answered it."""
+        return work.similar_query()
+
+    @tool
     async def sample_rows(table: Annotated[str, Field(description="Table name")]) -> str:
         """A few example rows, to see how values are written. Never use them as the answer."""
         return await work.sample_rows(table)
@@ -312,10 +367,11 @@ def build_tools(work: Workspace) -> dict[str, BaseTool]:
         """Give your verdict on the draft."""
         return "Noted."
 
-    tools = [need_table, sample_rows, run_query, cannot_answer, verdict, submit_answer]
+    tools = [similar_query, need_table, sample_rows, run_query, cannot_answer, verdict, submit_answer]
     return {t.name: t for t in tools}
 
 
+# similar_query is not offered to the model: code calls it first if there is a similar question.
 AGENT_TOOLS = ("run_query", "sample_rows", "need_table", "cannot_answer")
 REVIEW_TOOLS = ("verdict",)
 TAKEOVER_TOOLS = ("run_query", "need_table", "submit_answer", "cannot_answer")

@@ -7,14 +7,16 @@ The answer is streamed as one JSON object per line: {"type": "progress"} for eac
 {"type": "text"} pieces while it is written, then {"type": "done"} with the final reply and its
 sources, or {"type": "error"}.
 
-Every finished turn is saved, also refused, blocked and failed ones. The last event carries the
-conversation_id to continue with; it is null if a new conversation could not be saved.
+Every finished turn is saved with its logs, also refused, blocked and failed ones. The last event
+carries the conversation_id to continue with (null if a new conversation could not be saved) and
+the number of the turn (null if it was not saved).
 """
 
 import asyncio
 import json
 import logging
 import time
+from dataclasses import asdict
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,11 +28,15 @@ from pydantic import BaseModel, Field, field_validator
 
 from sql_agent.schemas import PartReport
 
-from .. import conversations
+from .. import background, conversations, logs, memory, similar
 from ..auth import User, current_user
 from ..config import settings
+from ..langfuse import langfuse
+from ..monitor import Usage, monitor
 
 log = logging.getLogger("uvicorn.error")
+# What the turn itself keeps of the answer; everything else is in its logs.
+METADATA = ("outcome", "parts", "guard_score", "timings_ms")
 SAVE_TIMEOUT_S = 5  # the user waits for this, so a broken database must not hold the answer back
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -65,7 +71,7 @@ class ChatResponse(BaseModel):
 
 
 def visible_reply(result: dict[str, Any], user: User) -> ChatResponse:
-    """What this user may see of a result, live or from the history."""
+    """What this user may see of a result."""
     reply = ChatResponse.model_validate(result)
     if user.role == "customer":
         reply.database = []  # customers don't need to see table and column names
@@ -76,9 +82,10 @@ def line(event: dict) -> str:
     return json.dumps(event) + "\n"
 
 
-async def ask(message: str, user: User) -> AsyncIterator[dict[str, Any]]:
+async def ask(message: str, remembered: dict[str, Any], user: User) -> AsyncIterator[dict[str, Any]]:
     """Events of the Chat Service. The last one is always "done" or "error"."""
-    body = {"message": message, "role": user.role, "customer_id": user.customer_id}
+    body = {"message": message, "role": user.role, "customer_id": user.customer_id,
+            "memory": remembered}
     try:
         async with (
             httpx.AsyncClient(base_url=settings.chat_url, timeout=settings.chat_timeout_s) as client,
@@ -98,46 +105,66 @@ async def ask(message: str, user: User) -> AsyncIterator[dict[str, Any]]:
 
 
 async def save(
-    user: User, conversation_id: UUID | None, message: str, event: dict[str, Any], duration_ms: int
-) -> str | None:
-    """Save the turn. Returns the conversation to continue with. Never raises: the user gets the
-    answer even if it can't be saved."""
+    user: User, conversation_id: UUID | None, message: str, event: dict[str, Any], duration_ms: int,
+    peak: Usage,
+) -> tuple[str | None, int | None]:
+    """Save the turn and its logs. Returns the conversation to continue with, and the turn. Never
+    raises: the user gets the answer even if it can't be saved."""
+    trace = event.get("trace")  # missing if the Chat Service could not be reached
+    steps = trace["steps"] if trace else []
     if event["type"] == "done":
         answer = event["reply"]
-        metadata = {k: v for k, v in event.items() if k not in ("type", "reply")}
+        metadata = {k: event[k] for k in METADATA}
     else:
         answer, metadata = event["detail"], {"outcome": "failed"}
-    metadata["duration_ms"] = duration_ms
+    metadata |= {
+        "duration_ms": duration_ms, "totals": logs.totals(steps), "peak": asdict(peak),
+        "versions": trace["versions"] if trace else None,
+    }
     new_id = conversation_id or uuid4()
     try:
         async with asyncio.timeout(SAVE_TIMEOUT_S):
-            await conversations.save_turn(
-                user, new_id, conversation_id is None, message, answer, metadata)
+            turn = await conversations.save_turn(
+                user, new_id, conversation_id is None, message, answer, metadata, steps)
     except Exception:
         log.exception("A turn of conversation %s could not be saved", new_id)
-        return str(conversation_id) if conversation_id else None
-    return str(new_id)
+        return (str(conversation_id) if conversation_id else None), None
+    if trace:
+        langfuse.send_turn(new_id, turn, user.role, metadata, trace)
+    return str(new_id), turn
 
 
 async def answer_and_save(
     message: str, conversation_id: UUID | None, user: User
 ) -> AsyncIterator[str]:
     start = time.monotonic()
-    async for event in ask(message, user):
-        if event["type"] not in ("done", "error"):
-            yield line(event)
-            continue
-        duration_ms = round((time.monotonic() - start) * 1000)
-        saved_id = await save(user, conversation_id, message, event, duration_ms)
-        if event["type"] == "done":
-            event = {"type": "done", **visible_reply(event, user).model_dump()}
-        yield line({**event, "conversation_id": saved_id})
+    with monitor.peak() as peak:
+        yield line({"type": "progress", "stage": "recall", "part": 1, "parts": 1})
+        remembered = await memory.recall(user, conversation_id)
+        async for event in ask(message, remembered, user):
+            if event["type"] not in ("done", "error"):
+                yield line(event)
+    duration_ms = round((time.monotonic() - start) * 1000)
+    saved_id, turn = await save(user, conversation_id, message, event, duration_ms, peak)
+    if event["type"] == "done":
+        visible = visible_reply(event, user).model_dump()
+    else:
+        visible = {"detail": event["detail"]}
+    if turn:
+        memory.update_later(user, UUID(saved_id))
+        background.start(similar.remember(user, UUID(saved_id), turn, event.get("learned", [])))
+    yield line({"type": event["type"], **visible, "conversation_id": saved_id, "turn": turn})
 
 
 @router.post("/chat")
 async def chat(body: ChatRequest, user: User = Depends(current_user)) -> StreamingResponse:
-    if body.conversation_id and not await conversations.exists(user, body.conversation_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found")
+    if body.conversation_id:
+        state = await conversations.status(user, body.conversation_id)
+        if state is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found")
+        if state == "ended":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "This conversation has ended. Please start a new one.")
     return StreamingResponse(
         answer_and_save(body.message, body.conversation_id, user),
         media_type="application/x-ndjson",

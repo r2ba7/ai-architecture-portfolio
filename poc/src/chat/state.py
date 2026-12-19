@@ -1,47 +1,113 @@
-"""What the steps of the chat graph share."""
+"""What the steps of the chat graphs share."""
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Literal, TypedDict
 
-from langgraph.config import get_stream_writer
+from pydantic import BaseModel, Field
 
 from models.routes import Route
 from sql_agent.schemas import PartReport
 
+from .memory import Memory, Topic
+from .nodes import Node
 from .retrieval import Source
+from .similar import Match
 
 Outcome = Literal["answered", "not_found", "blocked", "small_talk", "refused", "failed"]
+Place = Route | Literal["memory"]  # who answers a part
+# Did a similar question from the past lead to the answer, or was the normal way needed after all?
+Shortcut = Literal["used", "fell_back"]
 
 
-class ChatState(TypedDict, total=False):
+class Part(BaseModel):
+    """One question for one place. Everything for the sales database is together in one part."""
+
+    question: str
+    heading: str
+    place: Place
+    probability: float | None = None  # of the decision model's own choice
+    provider: str | None = None  # who made the final choice
+    topics: int = 1  # how many of the message's topics it holds
+    # A similar question from the past. Not returned: it may come from another user.
+    match: Match | None = Field(default=None, exclude=True)
+    shortcut: Shortcut | None = None
+
+
+class PartState(TypedDict, total=False):
+    """Of the graph that answers one part."""
+
     # input
-    message: str
+    message: str  # the part's question
+    place: Place
     role: str  # from the verified login token
     customer_id: str | None  # same; customers only
-    # routing
-    guard_score: float
-    route: Route
-    route_probability: float  # of the decision model's own choice
-    route_provider: str  # who made the final choice
+    memory: Memory
+    match: Match | None
     # document agent
+    reusing: bool  # the sources come from the match, not from a search
     verdict: Literal["full", "part", "none"]  # do the sources answer the question?
     missing: str  # what they don't answer
-    rewrites: int
-    seen: list[str]  # ids of every source checked so far
-    stuck: bool  # the last rewrite found nothing new
-    asked: list[str]  # rewritten questions already searched with
+    found: list[tuple[Node, float]]  # by the first search, best first
+    seen: list[str]  # ids of the sources checked so far
+    rewritten: bool  # the one retry was used
+    stuck: bool  # and found nothing new
     draft: str
     cited: list[Source]  # the sources the draft cites
     problem: str  # what is wrong with the draft; empty if nothing
     corrections: int
     # results
+    shortcut: Shortcut | None
     sources: list[Source]
     database: list[PartReport]  # every query behind an orders answer, and the validator's verdict
     reply: str
     outcome: Outcome
-    llm: dict[str, Any]  # provider, number of calls and their tokens
     timings_ms: dict[str, int]
 
 
+class ChatState(TypedDict, total=False):
+    """Of the graph for a whole message."""
+
+    # input
+    message: str
+    role: str
+    customer_id: str | None
+    memory: Memory
+    # steps
+    guard_score: float
+    topics: list[Topic]
+    parts: list[Part]
+    answers: list[PartState]  # one per part
+    # results
+    sources: list[Source]
+    database: list[PartReport]
+    reply: str
+    outcome: Outcome
+    timings_ms: dict[str, int]
+
+
+_listener: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar("listener", default=None)
+_position: ContextVar[tuple[int, int]] = ContextVar("position", default=(1, 1))
+
+
+def listen(listener: Callable[[dict[str, Any]], None]) -> None:
+    """Gets every step of the current question, from any graph started from here."""
+    _listener.set(listener)
+
+
+@contextmanager
+def working_on(part: int, parts: int) -> Iterator[None]:
+    """Steps shown inside the block belong to this part of the question."""
+    token = _position.set((part, parts))
+    try:
+        yield
+    finally:
+        _position.reset(token)
+
+
 def show(stage: str) -> None:
-    """Tell the user what is happening. Only has an effect when the graph is streamed."""
-    get_stream_writer()({"type": "progress", "stage": stage})
+    """Tell the user what is happening, if anyone listens."""
+    if listener := _listener.get():
+        part, parts = _position.get()
+        listener({"type": "progress", "stage": stage, "part": part, "parts": parts})

@@ -1,0 +1,121 @@
+"""Takes names, codes and numbers out of questions and queries before they are stored.
+
+"How many orders did Wolski Zajazd place in 2016?" becomes "How many orders did [customer] place in
+[year]?". The names come from the sales database (customers, people, suppliers, products, places),
+through the SQL agent. Words of the question that its queries searched for are names as well, so a
+short or misspelled one goes too. Other names, like a program in a question about a policy, stay:
+without them the question means nothing.
+"""
+
+import asyncio
+import difflib
+import re
+import time
+import unicodedata
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
+from . import settings
+from .clients import Services
+
+NUMBER = re.compile(r"(?<![\w\[])\d[\d,.:/-]*\b")
+YEAR = re.compile(r"(19|20)\d\d")
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+WORD = re.compile(r"[^\W\d_]{3,}")
+# Text values that name nothing: dates, and the units and formats of date functions (sqlglot turns
+# 'YYYY-MM' into '%Y-%m').
+HARMLESS = re.compile(
+    r"(19|20)\d\d(-\d\d(-\d\d)?)?([ T][\d:.+]+)?|(%-?[A-Za-z]|[:/. -])+"
+    r"|(?i:day|week|month|quarter|year|dow|doy)s?|%?")
+SIMILAR_SPELLING = 0.8
+
+
+def fold(text: str) -> str:
+    """Lower case, without accents, and as long as before: "Côte" finds "cote"."""
+    plain = (unicodedata.normalize("NFD", c)[0] for c in text.replace("’", "'"))
+    return "".join(c.lower() if len(c.lower()) == 1 else c for c in plain)
+
+
+class Names:
+    def __init__(self, names: dict[str, list[str]]) -> None:
+        self._kinds = {fold(" ".join(n.split())): kind for kind, all_of in names.items() for n in all_of}
+        # The longest first, so a full name goes as a whole.
+        options = "|".join(
+            re.escape(n).replace(r"\ ", r"\s+") for n in sorted(self._kinds, key=len, reverse=True))
+        self._known = re.compile(rf"(?<!\w)(?:{options})(?!\w)") if options else None
+        self._codes = {fold(n) for n in names.get("customer", []) if re.fullmatch(r"[A-Z]{5}", n)}
+
+    def hide(self, text: str) -> str:
+        """Replace known names, mail addresses and numbers."""
+        text = EMAIL.sub("[email]", text)
+        if self._known:
+            parts, end = [], 0
+            for found in self._known.finditer(fold(text)):
+                kind = self._kinds[" ".join(found[0].split())]
+                parts += [text[end:found.start()], f"[{kind}]"]
+                end = found.end()
+            text = "".join(parts) + text[end:]
+        return NUMBER.sub(lambda m: "[year]" if YEAR.fullmatch(m[0]) else "[number]", text)
+
+    def hide_in_query(self, query: str) -> tuple[str, set[str]] | None:
+        """The query without the values its user asked about, and the words of those values. Dates and
+        limits stay. None if it can't be read or still holds a name."""
+        try:
+            tree = sqlglot.parse_one(query, read="postgres")
+        except (SqlglotError, RecursionError):
+            return None
+        words: set[str] = set()
+        for literal in list(tree.find_all(exp.Literal)):
+            if literal.is_string:
+                if HARMLESS.fullmatch(literal.this) or literal.find_ancestor(exp.Interval):
+                    continue
+                words |= {fold(w) for w in WORD.findall(literal.this)}
+                hidden = self.hide(literal.this.strip("%").strip())
+                label = hidden if re.fullmatch(r"\[[a-z]+\]", hidden) else "[value]"
+                around = "%" if "%" in literal.this else ""
+                literal.replace(exp.Literal.string(f"{around}{label}{around}"))
+            elif _compared_with_id(literal):
+                literal.replace(exp.Literal.string("[number]"))
+        hidden_query = tree.sql(dialect="postgres", comments=False)
+        # A name can also be in a column alias, like wolza_orders.
+        if self._codes & set(re.findall(r"[a-z]+", fold(hidden_query))):
+            return None
+        return hidden_query, words
+
+    def hide_words(self, text: str, words: set[str]) -> str:
+        """Replace words that a query searched for, also misspelled ones."""
+
+        def replace(found: re.Match[str]) -> str:
+            word = fold(found[0])
+            inside_label = found.start() > 0 and text[found.start() - 1] == "["
+            near = word in words or (len(word) >= 5 and difflib.get_close_matches(
+                word, words, n=1, cutoff=SIMILAR_SPELLING))
+            return "[value]" if near and not inside_label else found[0]
+
+        return WORD.sub(replace, text)
+
+
+def _compared_with_id(literal: exp.Literal) -> bool:
+    comparison = literal.find_ancestor(exp.Predicate)
+    return comparison is not None and any(
+        c.name.endswith("_id") for c in comparison.find_all(exp.Column))
+
+
+class NameList:
+    """The names, fetched once in a while: new customers and products come rarely."""
+
+    def __init__(self, services: Services) -> None:
+        self._services = services
+        self._names: Names | None = None
+        self._until = 0.0
+        self._lock = asyncio.Lock()
+
+    async def get(self) -> Names:
+        """Raises ServiceError if there is no list yet and the SQL agent can't be reached."""
+        async with self._lock:
+            if self._names is None or time.monotonic() > self._until:
+                self._names = Names(await self._services.names())
+                self._until = time.monotonic() + settings.NAMES_REFRESH_S
+            return self._names

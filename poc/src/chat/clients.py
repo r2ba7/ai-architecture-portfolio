@@ -6,7 +6,7 @@ from collections.abc import Callable
 import httpx
 
 from models.routes import Route, read_route, route_request
-from sql_agent.schemas import AskOut
+from sql_agent.schemas import AskOut, Example
 
 from . import settings
 
@@ -60,11 +60,22 @@ class Services:
         )
         return [(x["index"], x["score"]) for x in r.json()["results"]]
 
+    async def names(self) -> dict[str, list[str]]:
+        """Every name in the sales database, by what it is."""
+        try:
+            r = await self.http.get(f"{settings.SQL_AGENT_URL}/names")
+            r.raise_for_status()
+            return r.json()["names"]
+        except httpx.HTTPError as e:
+            raise ServiceError("SQL Agent", e) from e
+
     async def ask_database(
-        self, question: str, role: str, customer_id: str | None, on_stage: Callable[[str], None]
+        self, question: str, role: str, customer_id: str | None, example: Example | None,
+        on_stage: Callable[[str], None],
     ) -> AskOut:
         """Answer from the sales database. role and customer_id decide which rows are visible."""
-        body = {"question": question, "role": role, "customer_id": customer_id}
+        body = {"question": question, "role": role, "customer_id": customer_id,
+                "example": example.model_dump() if example else None}
         try:
             async with self.http.stream(
                 "POST", f"{settings.SQL_AGENT_URL}/ask/stream", json=body,

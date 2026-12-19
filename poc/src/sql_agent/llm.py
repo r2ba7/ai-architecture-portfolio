@@ -1,5 +1,6 @@
 """LLM access through the LLM Gateway (OpenAI-compatible)."""
 
+import json
 import time
 from typing import Any
 
@@ -45,7 +46,8 @@ class GatewayChat(ChatOpenAI):
             "input_tokens": usage.get("prompt_tokens") or 0,
             "cached_input_tokens": cached if cached is not None else timings.get("cache_n"),
             "output_tokens": usage.get("completion_tokens") or 0,
-            "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+            "reasoning_tokens": _reasoning_tokens(first["message"], usage),
+            "ttft_ms": _ttft_ms(timings),
             "tokens_per_second": timings.get("predicted_per_second"),
             "finish_reason": first.get("finish_reason"),
         }
@@ -58,6 +60,25 @@ class GatewayChat(ChatOpenAI):
             if isinstance(message, AIMessage) and reasoning:
                 sent["reasoning_content"] = reasoning
         return payload
+
+
+def _reasoning_tokens(message: dict, usage: dict) -> int | None:
+    """As reported by the provider. llama.cpp doesn't, so there it is estimated from the share of
+    the text that is reasoning."""
+    reported = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    reasoning = len(message.get("reasoning_content") or "")
+    if reported is not None or not reasoning:
+        return reported
+    calls = [c.get("function") for c in message.get("tool_calls") or []]
+    rest = len(message.get("content") or "") + (len(json.dumps(calls)) if calls else 0)
+    return round((usage.get("completion_tokens") or 0) * reasoning / (reasoning + rest))
+
+
+def _ttft_ms(timings: dict) -> int | None:
+    """Time to first token from llama.cpp's timings: reading the prompt, then one token."""
+    if timings.get("prompt_ms") is None:
+        return None
+    return round(timings["prompt_ms"] + (timings.get("predicted_per_token_ms") or 0))
 
 
 def build_llm() -> GatewayChat:
@@ -80,7 +101,7 @@ async def call_llm(
 ) -> tuple[AIMessage, LLMCallMetrics]:
     bound = llm.bind_tools(
         tools, tool_choice="required" if must_call_tool else "auto", parallel_tool_calls=True)
-    start = time.perf_counter()
+    started_at, start = time.time(), time.perf_counter()
     try:
         message = await bound.ainvoke(
             messages, config,
@@ -94,4 +115,8 @@ async def call_llm(
     if info["tokens_per_second"] is None and latency:
         info["tokens_per_second"] = info["output_tokens"] / latency
     info["tokens_per_second"] = round(info["tokens_per_second"], 1)
-    return message, LLMCallMetrics(node=node, latency_s=round(latency, 3), **info)
+    output = [message.text] if message.text else []
+    output += [f"{c['name']}({json.dumps(c['args'], ensure_ascii=False)})" for c in message.tool_calls]
+    return message, LLMCallMetrics(
+        node=node, latency_s=round(latency, 3), started_at=started_at, output="\n".join(output),
+        reasoning=message.additional_kwargs.get("reasoning_content", ""), **info)

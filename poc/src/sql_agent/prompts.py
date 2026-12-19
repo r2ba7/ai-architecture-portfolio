@@ -69,6 +69,7 @@ Rules:
 - If a name matches nothing, try ILIKE '%part%' before you give up.
 - Add no filter that the question doesn't ask for.
 - For "top" or "most" questions use ORDER BY ... DESC LIMIT n.
+- "Show", "list" or "check all ..." without a number, e.g. "show all my orders": run two queries, COUNT(*) for the total and the newest 10 with ORDER BY date DESC LIMIT 10 (by name if there is no date). Take only the few columns that identify a row, e.g. order number, order date and shipped date, and don't join order lines. Answer with the total, say that these are the newest 10, and list them. No other totals.
 - Think briefly.
 - {data_rule}"""
 
@@ -79,7 +80,7 @@ You get the question, the tables, every query that ran with its result, and the 
 Call the verdict tool once:
 - approve if the queries match the question and every fact in the draft is in a result.
 - fix only for a real mistake: wrong table, join, date range, a filter nobody asked for, grouping or calculation (the 5 largest order lines are not the top 5 products), a fact the question asks for that is missing, or a draft that says something the result doesn't. Say exactly what to change.
-Different wording, rounding, extra columns or style are not mistakes. A long result shows only its first rows: something from a row you can't see is not a mistake, code has checked the numbers.
+Different wording, rounding, extra columns or style are not mistakes. For "show all ..." the total and the newest 10 rows are a complete answer, if the draft says so. A long result shows only its first rows: something from a row you can't see is not a mistake, code has checked the numbers.
 Think briefly, then call the tool.
 {data_rule}"""
 
@@ -128,9 +129,17 @@ def schema(work: Workspace) -> str:
     return f"Tables:\n{tables}" if tables else "Tables: none was found for this question."
 
 
+def codes(work: Workspace) -> str:
+    """Customer codes in the question, looked up by code."""
+    if not work.codes:
+        return ""
+    lines = "\n".join(f"- {code} is the customer_id of the company {name}" for code, name in work.codes.items())
+    return f"\n\nCustomer codes in the question, from the database:\n{lines}"
+
+
 def task(question: str, work: Workspace) -> str:
     """The agent's first message: the question and the schema of the candidate tables."""
-    return f"{schema(work)}\n\n{wrap_question(question)}"
+    return f"{schema(work)}{codes(work)}\n\n{wrap_question(question)}"
 
 
 def handoff(question: str, work: Workspace, draft: str, problem: str = "") -> str:
@@ -138,7 +147,7 @@ def handoff(question: str, work: Workspace, draft: str, problem: str = "") -> st
     parts = [wrap_question(question)]
     if problem:
         parts.append(f"Why the agent stopped: {problem}")
-    parts.append(schema(work))
+    parts.append(schema(work) + codes(work))
     failed = [a for a in work.attempts if a.error][-2:]
     for a in failed:
         parts.append(f"Failed SQL: {a.sql[:500]}\n{a.error}")

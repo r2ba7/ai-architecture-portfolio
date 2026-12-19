@@ -1,16 +1,20 @@
-"""Document retrieval: dense + BM25 in parallel -> RRF -> rerank -> pick the sources.
+"""Document retrieval: dense + BM25 in parallel -> RRF -> rerank -> minimum score -> pick the sources.
 
 Dense search finds chunks by meaning; BM25 finds chunks, sections and document titles by
 words. All levels compete in the reranker, and of a section and a chunk inside it, only the
 higher-scoring one is used. A winning chunk also brings its neighbours.
 
+A search always finds something, so a passage also needs a minimum score. If the question is searched
+in several versions, a passage that enough of them found is accepted as well: the cross-encoder can
+score a right passage low. The LLM still checks every source.
+
 What a user may read is decided here, by the audience filter on every request.
 """
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from itertools import zip_longest
 
 from qdrant_client import AsyncQdrantClient, models
 
@@ -19,10 +23,10 @@ from ingestion.sparse import encode_query
 from . import settings
 from .clients import ServiceError, Services
 from .nodes import Node, NodeStore
+from .trace import PassageLog, trace
 
 # Which documents each role may read: staff everything, customers only documents for everyone.
 AUDIENCES = {"admin": ["staff", "all"], "employee": ["staff", "all"], "customer": ["all"]}
-MAX_LISTED_DOCUMENTS = 100
 
 
 def readable_by(role: str) -> models.FieldCondition:
@@ -37,6 +41,7 @@ class Source:
     number: int
     node: Node
     text: str  # the node's text, with its neighbours for a chunk
+    node_ids: tuple[str, ...]  # whose texts these are, in reading order
     pages: tuple[int, ...]
     score: float
 
@@ -60,9 +65,25 @@ def fuse(rankings: list[list[str]], k: int = settings.RRF_K) -> list[str]:
     return sorted(scores, key=scores.__getitem__, reverse=True)
 
 
-def interleave(rankings: list[list[tuple[Node, float]]]) -> list[tuple[Node, float]]:
-    """The best of each ranking first, then the second of each, and so on."""
-    return [item for rank in zip_longest(*rankings) for item in rank if item is not None]
+def accepted(found: list[tuple[Node, float]]) -> list[tuple[Node, float]]:
+    """The passages that score high enough."""
+    return [(node, score) for node, score in found if score >= settings.PASSAGE_MIN_SCORE]
+
+
+def accepted_by_versions(versions: list[list[tuple[Node, float]]]) -> list[tuple[Node, float]]:
+    """The same for several versions of one question, best first. A passage has its best score, and
+    the votes of enough versions replace a high one."""
+    nodes: dict[str, Node] = {}
+    best: dict[str, float] = {}
+    votes: Counter[str] = Counter()
+    for found in versions:
+        votes.update(node.id for node, _ in found[:settings.VOTE_TOP])
+        for node, score in found:
+            nodes[node.id] = node
+            best[node.id] = max(score, best.get(node.id, 0.0))
+    passed = [i for i in nodes
+              if best[i] >= settings.PASSAGE_MIN_SCORE or votes[i] >= settings.MIN_VOTES]
+    return [(nodes[i], best[i]) for i in sorted(passed, key=best.__getitem__, reverse=True)]
 
 
 def with_neighbours(node: Node, budget: int, used: list[Node]) -> list[Node]:
@@ -101,11 +122,28 @@ def pick_sources(reranked: list[tuple[Node, float]]) -> list[Source]:
                 number=len(chosen) + 1,
                 node=node,
                 text="\n\n".join(p.text for p in parts),
+                node_ids=tuple(p.id for p in parts),
                 pages=tuple(sorted({page for p in parts for page in p.pages})),
                 score=score,
             )
         )
     return chosen
+
+
+def passages_of(found: Candidates) -> list[PassageLog]:
+    """Everything dense or BM25 found, with its rank at each stage."""
+
+    def ranks(nodes: list[Node]) -> dict[str, int]:
+        return {n.id: rank for rank, n in enumerate(nodes, start=1)}
+
+    dense, bm25, fused = ranks(found.dense), ranks(found.bm25), ranks(found.fused)
+    scores = {n.id: score for n, score in found.reranked}
+    nodes = {n.id: n for n in (*found.fused, *found.dense, *found.bm25)}
+    return [
+        PassageLog(node_id=i, document_id=n.document_id, version=n.version, dense_rank=dense.get(i),
+                   bm25_rank=bm25.get(i), fused_rank=fused.get(i), rerank_score=scores.get(i))
+        for i, n in nodes.items()
+    ]
 
 
 class Retriever:
@@ -114,18 +152,18 @@ class Retriever:
         self.store = store
         self.services = services
 
-    async def list_documents(self, role: str) -> list[list[Node]]:
-        """Every document this role may read: its document node, then its sections in order."""
+    async def read(self, node_ids: list[str], role: str) -> list[Node]:
+        """These nodes, in this order. Without those this role may not read, and without those of
+        a replaced version, because only the live one is in the vector DB."""
         points, _ = await self._call(self.qdrant.scroll(
-            settings.NODES_COLLECTION, limit=MAX_LISTED_DOCUMENTS, with_payload=True,
-            scroll_filter=models.Filter(must=[readable_by(role), models.FieldCondition(
-                key="node_type", match=models.MatchValue(value="document"))]),
-        ))
-        documents = []
+            settings.NODES_COLLECTION, limit=len(node_ids), with_payload=True,
+            scroll_filter=models.Filter(must=[
+                readable_by(role), models.HasIdCondition(has_id=node_ids)])))
+        nodes = {}
         for point in points:
-            nodes = await self.store.load(point.payload["document_id"], point.payload["version"])
-            documents.append([n for n in nodes.values() if n.type != "chunk"])
-        return sorted(documents, key=lambda nodes: nodes[0].document_title)
+            version = await self.store.load(point.payload["document_id"], point.payload["version"])
+            nodes[str(point.id)] = version[str(point.id)]
+        return [nodes[i] for i in node_ids if i in nodes]
 
     @staticmethod
     async def _call[T](request: Awaitable[T]) -> T:
@@ -155,7 +193,14 @@ class Retriever:
         vector = models.SparseVector(indices=q.indices, values=q.values)
         return await self._search(vector, settings.BM25_VECTOR, role)
 
-    async def search(self, question: str, role: str) -> Candidates:
+    async def search(self, question: str, role: str, name: str = "question") -> Candidates:
+        """Every passage found is logged under this name, with its rank at each stage."""
+        with trace().step("search", name, query=question) as step:
+            found = await self._candidates(question, role)
+            step.passages = passages_of(found)
+            return found
+
+    async def _candidates(self, question: str, role: str) -> Candidates:
         dense, bm25 = await asyncio.gather(self._dense(question, role), self._bm25(question, role))
         nodes = {n.id: n for n in (*dense, *bm25) if n.token_count <= settings.SECTION_MAX_TOKENS}
         order = fuse([[n.id for n in found if n.id in nodes] for found in (dense, bm25)])

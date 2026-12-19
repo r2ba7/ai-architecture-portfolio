@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from './api'
-import type { ChatSource, DatabasePart, DatabaseQuery, Rating, User } from './api'
-import { ConversationsPanel, RatingPrompt } from './Conversations'
+import type { ChatSource, DatabasePart, DatabaseQuery, Rating, Step, User } from './api'
 import { DocumentsPanel } from './Documents'
+import { RatingPrompt, Thumbs } from './Feedback'
 import './App.css'
 
 type Theme = 'dark' | 'light'
@@ -96,15 +96,19 @@ type Message = {
   text: string
   sources?: ChatSource[]
   database?: DatabasePart[]
-  stages?: string[] // steps so far, while the answer is being made
+  steps?: Step[] // so far, while the answer is being made
+  turn?: number // once the answer is saved
 }
 
 /** What each step is called, and how full the bar is once it starts (a step count, not time). */
 const STAGES: Record<string, { label: string; percent: number }> = {
+  recall: { label: 'Remembering our conversations', percent: 3 },
   understand: { label: 'Understanding the question', percent: 8 },
+  remember: { label: 'Looking in our conversations', percent: 60 },
   search_documents: { label: 'Searching the documents', percent: 20 },
+  reuse_sources: { label: 'Opening the sections of a similar question', percent: 38 },
   verify_sources: { label: 'Checking the sources', percent: 38 },
-  rewrite_question: { label: 'Rewriting the question', percent: 50 },
+  rewrite_question: { label: 'Asking the question in other words', percent: 50 },
   waiting: { label: 'Waiting for another question to finish', percent: 12 },
   explore: { label: 'Checking the orders database', percent: 20 },
   write_query: { label: 'Creating the query', percent: 38 },
@@ -115,10 +119,12 @@ const STAGES: Record<string, { label: string; percent: number }> = {
   fix_answer: { label: 'Correcting the answer', percent: 88 },
 }
 
-function Progress({ stages }: { stages: string[] }) {
-  const steps = stages.filter((s) => s in STAGES)
-  // Never backwards, even when the agent has to try again.
-  const percent = Math.max(0, ...steps.map((s) => STAGES[s].percent))
+function Progress({ steps: all }: { steps: Step[] }) {
+  const steps = all.filter((s) => s.stage in STAGES)
+  // Every part of the question gets an equal share. Never backwards, even when the agent has to
+  // try again.
+  const percent = Math.round(Math.max(0, ...steps.map(
+    (s) => (100 * (s.part - 1) + STAGES[s.stage].percent) / s.parts)))
   return (
     <div className="progress-steps">
       <div className="bar" role="progressbar" aria-label="Answer progress" aria-valuenow={percent}
@@ -127,7 +133,9 @@ function Progress({ stages }: { stages: string[] }) {
       </div>
       <ol aria-live="polite">
         {steps.map((s, i) => (
-          <li key={i} className={i === steps.length - 1 ? 'active' : 'done'}>{STAGES[s].label}</li>
+          <li key={i} className={i === steps.length - 1 ? 'active' : 'done'}>
+            {s.parts > 1 && `${s.part} of ${s.parts}: `}{STAGES[s.stage].label}
+          </li>
         ))}
       </ol>
     </div>
@@ -215,7 +223,6 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
-  const [showHistory, setShowHistory] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null) // null: not started
   const [rating, setRating] = useState<Rating | null>(null)
   const turns = messages.filter((m) => m.from === 'user').length
@@ -225,23 +232,24 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
     endRef.current?.scrollIntoView({ behavior: 'auto' })
   }, [messages, busy]) // the rating prompt appears when the answer is done
 
+  // Closing or reloading the page ends the conversation too.
+  useEffect(() => {
+    if (!conversationId) return
+    const onHide = () => api.conversations.endOnClose(conversationId)
+    window.addEventListener('pagehide', onHide)
+    return () => window.removeEventListener('pagehide', onHide)
+  }, [conversationId])
+
+  /** It stays stored, but can't be continued. If that fails, the user can still go on. */
+  async function endConversation() {
+    if (conversationId) await api.conversations.end(conversationId).catch(() => undefined)
+  }
+
   function startNew() {
+    void endConversation()
     setMessages([])
     setConversationId(null)
     setRating(null)
-  }
-
-  async function openConversation(id: string) {
-    const c = await api.conversations.get(id)
-    setMessages(c.history.flatMap((t): Message[] => [
-      { from: 'user', text: t.message },
-      t.failed
-        ? { from: 'bot', text: `Error: ${t.reply}` }
-        : { from: 'bot', text: t.reply, sources: t.sources, database: t.database },
-    ]))
-    setConversationId(id)
-    setRating(c.rating)
-    setShowHistory(false)
   }
 
   async function send(e: FormEvent) {
@@ -253,18 +261,24 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
     setBusy(true)
     const updateAnswer = (change: (answer: Message) => Message) =>
       setMessages((m) => [...m.slice(0, -1), change(m[m.length - 1])])
+    let turn: number | undefined
     try {
       const { reply, sources, database } = await api.chat(
         text,
         conversationId,
-        (stage) => updateAnswer((a) =>
-          a.stages?.at(-1) === stage ? a
-            // A new step after some text means that text is being replaced.
-            : { ...a, text: '', stages: [...(a.stages ?? []), stage] }),
+        (step) => updateAnswer((a) => {
+          const last = a.steps?.at(-1)
+          if (last?.stage === step.stage && last.part === step.part) return a
+          // A new step after some text means that text is being replaced.
+          return { ...a, text: '', steps: [...(a.steps ?? []), step] }
+        }),
         (piece) => updateAnswer((a) => ({ ...a, text: a.text + piece })),
-        setConversationId,
+        (saved) => {
+          setConversationId(saved.conversation_id)
+          turn = saved.turn ?? undefined
+        },
       )
-      updateAnswer(() => ({ from: 'bot', text: reply, sources, database }))
+      updateAnswer(() => ({ from: 'bot', text: reply, sources, database, turn }))
     } catch (err) {
       updateAnswer(() => ({ from: 'bot', text: `Error: ${(err as Error).message}` }))
     } finally {
@@ -281,9 +295,6 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           <button type="button" className="header-btn secondary" disabled={busy || turns === 0} onClick={startNew}>
             New conversation
           </button>
-          <button type="button" className="header-btn secondary" disabled={busy} onClick={() => setShowHistory(true)}>
-            History
-          </button>
           {user.role === 'admin' && (
             <button type="button" className="header-btn" onClick={() => setShowDocs(true)}>
               Documents
@@ -291,7 +302,7 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           )}
           <span className="muted">
             {user.username} · {user.role}
-            <button className="link" onClick={onLogout}>Log out</button>
+            <button className="link" onClick={() => { void endConversation().then(onLogout) }}>Log out</button>
           </span>
           <ThemeToggle />
         </div>
@@ -300,9 +311,10 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
         {messages.length === 0 && <div className="center muted">Ask a question to start.</div>}
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.from}`}>
-            {m.text || <Progress stages={m.stages ?? []} />}
+            {m.text || <Progress steps={m.steps ?? []} />}
             {!!m.sources?.length && <Sources sources={m.sources} />}
             {!!m.database?.length && <DatabaseReport parts={m.database} />}
+            {conversationId && m.turn && <Thumbs conversationId={conversationId} turn={m.turn} />}
           </div>
         ))}
         {conversationId && !busy && turns >= TURNS_BEFORE_RATING && (
@@ -315,10 +327,6 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           onChange={(e) => setInput(e.target.value)} />
         <button disabled={busy || !input.trim()}>Send</button>
       </form>
-      {showHistory && (
-        <ConversationsPanel currentId={conversationId} onOpen={openConversation}
-          onClose={() => setShowHistory(false)} />
-      )}
       {showDocs && <DocumentsPanel onClose={() => setShowDocs(false)} />}
     </div>
   )

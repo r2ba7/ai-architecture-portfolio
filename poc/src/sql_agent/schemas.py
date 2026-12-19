@@ -23,12 +23,28 @@ Stage = Literal[
 ]
 
 
+class ExampleQuery(BaseModel):
+    purpose: str = ""
+    sql: str = Field(max_length=8000)
+
+
+class Example(BaseModel):
+    """A similar question from the past and the queries that answered it. Only a hint for the model:
+    whatever it writes from it passes the same checks as any other query."""
+
+    question: str  # names, codes and numbers replaced, like [customer]; the same in the queries
+    by_customer: bool  # the tables showed only that customer's rows
+    tables: list[str]
+    queries: list[ExampleQuery] = Field(min_length=1, max_length=10)
+
+
 class AskIn(BaseModel):
     """role and customer_id must come from the verified login token, never from user text."""
 
     question: str = Field(min_length=1, max_length=4000)
     role: Role
     customer_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{1,10}$")
+    example: Example | None = None
 
     @model_validator(mode="after")
     def check_identity(self) -> Self:
@@ -52,6 +68,10 @@ class LLMCallMetrics(BaseModel):
     latency_s: float
     tokens_per_second: float | None = None
     finish_reason: str | None = None
+    ttft_ms: int | None = None  # time to first token, without waiting for a free slot
+    started_at: float = 0  # Unix time
+    output: str = ""  # text and tool calls
+    reasoning: str = ""
 
 
 class Metrics(BaseModel):
@@ -82,12 +102,15 @@ class QueryReport(BaseModel):
     """One query that was tried, with its result or the reason it failed."""
 
     purpose: str
-    sql: str
+    sql: str  # as it ran, with the enforced LIMIT
+    written: str = ""  # without it; empty if the query was rejected
     error: str | None = None
     columns: list[str] = []
     rows: list[list[Any]] = []  # at most settings.REPORT_ROWS
     row_count: int = 0
     truncated: bool = False  # there were more rows than row_count
+    started_at: float = 0  # Unix time
+    duration_ms: int = 0
 
 
 class PartReport(BaseModel):
@@ -101,6 +124,8 @@ class PartReport(BaseModel):
     answered_by: Literal["agent", "validator"]  # the validator takes over if the agent gets stuck
     verdict: Verdict
     feedback: str | None = None
+    started_at: float = 0  # Unix time
+    duration_ms: int = 0
 
 
 class AskOut(BaseModel):
@@ -108,9 +133,14 @@ class AskOut(BaseModel):
     answer: str
     validated: bool = False  # every part that was answered was approved
     parts: list[PartReport] = []
+    shortcut: Literal["used", "fell_back"] | None = None  # what became of the example
     steps: list[Step] = []
     providers: list[str] = []
     metrics: Metrics
+
+
+class NamesOut(BaseModel):
+    names: dict[str, list[str]]  # what they are, e.g. "customer" -> every name of that kind
 
 
 class HealthOut(BaseModel):

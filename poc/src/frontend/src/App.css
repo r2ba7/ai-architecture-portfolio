@@ -389,7 +389,7 @@ textarea { resize: vertical; line-height: 1.5; }
   .progress.indeterminate > span { animation-duration: 3s; }
 }
 
-/* ---------- Conversations and ratings ---------- */
+/* ---------- Ratings and thumbs ---------- */
 .rating {
   align-self: center;
   display: flex;
@@ -415,24 +415,6 @@ button.rate {
 button.rate:hover:not(:disabled) { color: var(--accent); border-color: var(--border); filter: none; }
 button.rate.chosen { color: var(--accent); border-color: var(--accent); }
 button.rate:focus-visible { box-shadow: var(--focus-ring); }
-button.rate svg, .conversation svg { width: 16px; height: 16px; }
+button.rate svg { width: 16px; height: 16px; }
 
-.modal.conversations { width: min(560px, 100%); gap: 8px; }
-button.conversation {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 2px 12px;
-  padding: 10px 14px;
-  text-align: left;
-  font-weight: 400;
-  background: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  box-shadow: none;
-}
-button.conversation:hover:not(:disabled), button.conversation.current { border-color: var(--accent); filter: none; }
-button.conversation:focus-visible { box-shadow: var(--focus-ring); }
-.conversation-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conversation > .small { grid-column: 1; }
-.conversation svg { grid-area: 1 / 2 / span 2; color: var(--accent); }
+.thumbs { display: flex; gap: 4px; align-items: center; margin-top: 8px; }

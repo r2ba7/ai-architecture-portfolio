@@ -22,7 +22,7 @@ from .agent import SqlAgent
 from .guard_client import GuardUnavailable
 from .hooks import LoggingHook
 from .llm import LLMUnavailable
-from .schemas import AskIn, AskOut, HealthOut, Stage
+from .schemas import AskIn, AskOut, HealthOut, NamesOut, Stage
 
 log = logging.getLogger("sql_agent")
 DEPENDENCY_ERRORS = (GuardUnavailable, LLMUnavailable, psycopg.Error, PoolTimeout)
@@ -47,13 +47,22 @@ async def health(request: Request) -> HealthOut:
     return HealthOut(status="ok" if ok else "unhealthy", dependencies=results)
 
 
+@app.get("/names", response_model=NamesOut)
+async def names(request: Request) -> NamesOut:
+    """Every name in the database. Only for the Chat Service, which hides them in stored questions."""
+    try:
+        return NamesOut(names=await request.app.state.agent.names())
+    except DEPENDENCY_ERRORS as e:
+        raise _unavailable(_dependency(e)) from e
+
+
 @app.post("/ask", response_model=AskOut)
 async def ask(request: Request, body: AskIn) -> AskOut:
     """Answer one question. 503 names the dependency that is down; nothing runs without it."""
     agent: SqlAgent = request.app.state.agent
     await _require_healthy(agent)
     try:
-        return await agent.ask(body.question, body.role, body.customer_id)
+        return await agent.ask(body.question, body.role, body.customer_id, example=body.example)
     except DEPENDENCY_ERRORS as e:
         raise _unavailable(_dependency(e)) from e
 
@@ -72,7 +81,8 @@ async def ask_stream(request: Request, body: AskIn) -> StreamingResponse:
     async def events() -> AsyncIterator[str]:
         stages: asyncio.Queue[Stage | None] = asyncio.Queue()
         task = asyncio.create_task(
-            agent.ask(body.question, body.role, body.customer_id, on_stage=stages.put_nowait))
+            agent.ask(body.question, body.role, body.customer_id, example=body.example,
+                      on_stage=stages.put_nowait))
         task.add_done_callback(lambda _: stages.put_nowait(None))  # ends the loop below
         try:
             while (stage := await stages.get()) is not None:

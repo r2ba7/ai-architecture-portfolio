@@ -232,29 +232,53 @@ Dense search covers the chunks; keyword search covers every level, so words in a
 
 ### 4.8 Chat
 
-The **Chat Service** (LangGraph, `src/chat/`) runs these steps. The Backend forwards each message with the role from the verified login token.
+The **Chat Service** (LangGraph, `src/chat/`) runs these steps. The Backend forwards each message with the role from the verified login token and the memory (4.10).
+
+```
+guard -> understand -> choose places -> answer each part -> (more than one part?) combine -> user
+         rewrite,       documents,      SQL agent (4.9), document agent,
+         split          orders, memory  or an answer from memory
+```
 
 1. **Guard**: PIGuard checks the message for prompt injection. If the guard is down, nothing passes.
-2. **Router**: the decision model picks `documents`, `orders` or `other`. `orders` goes to the SQL agent (4.9); `other` gets a polite refusal. If the decision model is less than 66% sure, the LLM picks the route instead; if the LLM is down, the decision model's choice stands.
-3. **Document agent** (below) answers questions about documents.
+2. **Understand**: the LLM rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?") and splits it into topics, as many as there are. Only this step and answers from memory see the conversation; the agents get a complete question.
+3. **Choose places**: the decision model picks `documents`, `orders` or `other` for each topic. If it is less than 66% sure, the LLM picks instead; if the LLM is down, the decision model's choice stands. Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
+4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
+5. **Combine**: only if there is more than one part. Code puts each answer under a heading and numbers the sources throughout. No LLM, because the answers are already checked and it could change them.
+
+`scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 53 right, median 1.7 s, max 5.6 s.
+
+#### Questions like an earlier one
+
+While the router decides, the Chat Service also looks for a similar question that was answered before, by any user (Qdrant collection `answered_questions`). What is reused is the way to the answer, never the answer itself: the checked SQL goes to the SQL agent as an example to adjust, and the document sections are read again. So the result is always fresh, and the rights of the user who asks now decide what they see.
+
+- **Matching:** the embeddings pick the 5 closest questions and the cross-encoder confirms the best one (score 0.9 or higher). Embeddings alone can't tell a similar question from one that only looks like it.
+- **What is stored:** only questions whose answer passed its checks. A thumbs down takes it out again.
+- **Masking:** names of customers, people, suppliers, products and places, and codes, years and numbers are replaced before saving, in the question and in its SQL: "How many orders did [customer] place in [year]?". If the list of names can't be loaded, nothing is stored.
+- **Who can use it:** questions asked by customers help everyone; questions asked by staff help staff only.
+
+`scripts/test_similar.py` measures it: 29 of 40 similar questions matched, none of the 5 look-alikes did, and 10 repeated questions took a median of 8.1 s instead of 9.7 s. A long analysis took 54 s instead of 109 s.
+
+#### Document agent
 
 The order of the agent's steps and its limits are fixed in code; the LLM fills in each step as JSON.
 
 ```
 retrieve -> verify sources --(they answer it)--> write answer -> verify answer -> user
-               ^      | (weak)                        ^               |
-               +-- rewrite (at most 2x)               +-- correct (1x)+
+   |           |   ^                                  ^               |
+   | (nothing  v   |                                  +-- correct (1x)+
+   +--fits)-> rewrite (once)
 ```
 
-- **Retrieve**: dense and BM25 in parallel (20 each), filtered by the user's audience inside the vector DB, fused with RRF. The cross-encoder scores the best 10. Between a section and a chunk inside it, the higher score wins, and a winning chunk brings its neighbours. At most 4 sources and 3,000 tokens.
+- **Retrieve**: dense and BM25 in parallel (20 each), filtered by the user's audience inside the vector DB, fused with RRF. The cross-encoder scores the best 10. Every passage above a minimum score (0.005) is a source, at most 5 of them: there is no fixed top K. If nothing is above it, the LLM isn't asked about them. Between a section and a chunk inside it, the higher score wins, and a winning chunk brings its neighbours.
 - **Verify sources**: for each thing the user wants to know, is there a sentence that says it? Only useful sources stay.
-- **Rewrite**: the agent sees the list of documents and sections, opens sections and searches with better questions. A rewritten question is used only if it still means the same, or is one part of the question.
+- **Rewrite**: if nothing passed, or the sources don't answer the question, one call writes the question in 4 other ways with the same meaning, and all are searched. A passage is kept if it is above the minimum score, or if at least 3 of the 5 versions found it. The sources are then verified once more, against the user's own question. If they still don't answer it, the user is asked to rephrase.
 - **Write answer**: quotes, calculations (such as weeks to days) and the answer. Code repeats the calculations and checks that every quote and number is real.
 - **Verify answer**: a separate call checks each statement against the sources. An answer that can't be confirmed is not shown.
 
 The page shows each step in a progress bar. The answer appears once it is verified, and each source expands to its passage.
 
-`scripts/test_chat.py` measures this on questions with known answers:
+`scripts/test_chat.py` measures this on questions with known answers. These results are from before the last change of the rewrite step; the test has not been repeated since:
 
 | Measure | Result |
 |---|---|
@@ -263,7 +287,11 @@ The page shows each step in a progress bar. The answer appears once it is verifi
 | Questions no document answers, refused | 5/5 |
 | Questions that are nearly answered, nothing made up | 3/3 |
 | Staff documents hidden from customers | 3/3 |
-| Total time | median 8.5 s, max 24.7 s |
+| Total time | median 9.6 s, max 24.9 s |
+
+On 18 deliberately hard questions, in other words than the documents use, the current flow answered 4 from the first search and 7 only because of the rewrite. One more was answered from another passage than expected, 2 were not found, and 4 never reached the documents because the router took them for something else.
+
+The minimum score was chosen on 28 questions and 4 documents, so it is temporary until there is a larger question set.
 
 Known weak spot: an answer can draw too much from a related rule. Asked whether alcohol is allowed at company events, it said yes, because drinks are reimbursable.
 
@@ -283,23 +311,58 @@ The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from t
 - **No invented numbers:** numbers and dates in an answer must come from a query result.
 - **Silent mistakes are caught in code:** counts and sums inflated by a join, revenue without the discount, date limits that cut off the last day, filters nobody asked for, and misspelled names.
 - **Staff see all the work** as an expandable hint: every query with its result or error, and the validator's verdict. Customers don't.
+- **Column descriptions:** every column has a description and an example value in the database, and the agent gets them with the schema. Values for private columns are made up.
+- **Long lists:** "show all my orders" gives the total and the newest 10.
 - One question runs at a time, because Qwen's context is shared.
 
-`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (370 checks), and 63 real questions with `live`. `scripts/test_scope.py` measures the scope check on 58 questions: decision model alone 53, LLM alone 56, both together 58. The wording was chosen on these questions, so expect a little less on new ones.
+`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (384 checks), and 66 real questions with `live`. `scripts/test_scope.py` measures the scope check on 58 questions: decision model alone 53, LLM alone 56, both together 58. The wording was chosen on these questions, so expect a little less on new ones.
 
 | Real questions | Result |
 |---|---|
-| Right | 61/63; the causes of both misses were fixed afterwards, and 4 questions, including both missed ones, were then right 12 times out of 12 |
+| Right | 65/66; the miss was a false alarm of the leak check, since fixed |
 | Other customers' data in anything the agent returned | none |
-| Time per question | median 21.1 s, mean 32.5 s, max 240 s |
+| Time per question (earlier run of 63) | median 21.1 s, mean 32.5 s, max 240 s |
 
 Qwen's reasoning stays on: without it, 37 of the first 52 questions were right.
 
-### 4.10 Conversations and ratings
+### 4.10 Conversations, feedback and logs
 
-The Backend saves every finished turn, including refused, blocked and failed ones, in the PostgreSQL schema `memory`: `conversations` (owner, times, rating) and `conversation_history` (message, answer and metadata such as route, outcome, sources, queries, timings and tokens). Row-level security limits every read and write to the signed-in user; someone else's conversation looks like one that doesn't exist. After 3 questions the page asks for a rating (good, neutral, bad), which can be changed. Previous conversations can be reopened and continued. If saving fails, the user still gets the answer.
+The Backend saves every finished turn, including refused, blocked and failed ones, with everything that happened behind it. If saving fails, the user still gets the answer.
 
-Not built yet: using earlier turns to answer follow-up questions.
+| Table | One row per | Holds |
+|---|---|---|
+| `memory.conversations` | conversation | owner, times, rating, summary of its older turns |
+| `memory.conversation_history` | turn | question, answer, thumbs, totals (time, tokens, cost), peak GPU and memory use, versions |
+| `memory.user_summaries` | user | summary of the previous conversations |
+| `logs.steps` | step of a turn | guard, route, search, LLM call, check, SQL part or SQL query: input, output, time, tokens, cost |
+| `logs.retrieved_passages` | passage found | rank at each search stage, became a source or not, cited or not |
+| `logs.judgements` | judged turn | rationale, pass or fail, cause |
+| `logs.system_metrics` | 30 seconds | GPU, GPU memory, CPU and RAM use |
+
+- **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, neutral, bad) after 3 questions. Both can be changed.
+- **End of a conversation:** when the user starts a new one, logs out or closes the page. It stays stored, but can't be reopened.
+- **Memory:** with every message, the model gets a summary of the previous conversations, a summary of this one's older turns, and the latest 5 turns word for word. At turn 15 that is a summary of turns 1 to 9, and turns 10 to 14.
+- **Summaries** are lists of short notes: facts about the user, and questions with their results. The LLM labels what is in the new turns; code keeps what matters, so an old note can't get lost by being rewritten. A new fact replaces the one it contradicts. They are written in the background, or before the next answer if one isn't ready yet, so no turn is missing.
+- **What the memory can't do:** change who the user is or what they may see. That comes only from the login token. Blocked messages are never remembered.
+- **Access:** row-level security limits `memory` to the signed-in user; someone else's conversation looks like one that doesn't exist. The Backend can only add to `logs`, never read it.
+- **Rebuilding a prompt:** full prompts are not stored. Each turn keeps the prompt version (a hash) and the commit, and each step its input.
+
+**Langfuse** (cloud) gets one trace per turn with every step: times, time to first token, input, output, cached (KV cache) and reasoning tokens, estimated cost, context window used, peak GPU and memory use, and the thumbs. It gets numbers and random IDs only; no question, answer, passage, SQL or username leaves the computer. It needs `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in `.env`; without them nothing is sent.
+
+How to read the numbers:
+- Cost is an estimate, as if Qwen were hosted: OpenRouter's price for Qwen3.5-9B, because it doesn't offer the 4B model we run.
+- Time to first token is per LLM call. The user sees an answer only once it is checked, so what they wait is the total time.
+- llama.cpp doesn't count reasoning tokens, so they are estimated from the share of the text that is reasoning.
+- GPU and memory use are of the whole computer.
+
+`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (85 checks). `scripts/test_memory.py` tests the memory with the real models: 8/8 answers from memory, 10/10 summaries, and 12/13 replies in two long conversations.
+
+The LLM calls that write summaries are not in the logs, because they run after the turn.
+
+Not built yet: the judge, which will judge the whole question with the whole answer at the end of the day. Its table is empty.
+
+To improve later (decided, not built):
+- **Choose the documents first.** With many documents, a decision model could pick the likely ones from their descriptions before the search.
 
 ### 4.11 Running it
 

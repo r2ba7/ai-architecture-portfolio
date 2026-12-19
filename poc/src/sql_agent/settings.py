@@ -64,6 +64,10 @@ DEADLINE_S = float(os.getenv("SQL_AGENT_DEADLINE_S", "240"))  # whole question, 
 # Questions answered at the same time. One: Qwen's context window is shared by its slots.
 MAX_CONCURRENT = int(os.getenv("SQL_AGENT_MAX_CONCURRENT", "1"))
 
+# With a similar question's queries. Their number sets the budget: a full analysis has several.
+EXAMPLE_EXTRA_QUERIES = int(os.getenv("SQL_AGENT_EXAMPLE_EXTRA_QUERIES", "2"))  # to fix or add some
+EXAMPLE_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_EXAMPLE_OUTPUT_TOKENS", "2000"))  # several at once
+
 # Result sizes
 MAX_ROWS = int(os.getenv("SQL_AGENT_MAX_ROWS", "100"))  # rows fetched and returned
 MAX_LLM_ROWS = int(os.getenv("SQL_AGENT_MAX_LLM_ROWS", "20"))  # rows shown to the model
