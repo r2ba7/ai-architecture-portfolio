@@ -73,8 +73,18 @@ All three actors use the same backend.
   - **LLM (Qwen):** heaviest
   - **Cross-encoder reranker:** medium weight, heavier than the embedding model, so it needs its own scaling under many concurrent questions
   - **Embedding model:** lightest
+  - **Guard models:** PIGuard (prompt injection) and SQLQueryShield (malicious SQL), on the CPU
+  - **Decision model:** OpenDecider-nano, routes each message to documents, orders or other, on the GPU
 - **Each microservice exposes an API, including a health check.** The caller checks a model service's health before calling it.
-- **LLM Gateway: a separate service.** It's the single entry point to all LLMs. It does the health checks and the routing/failover: Qwen first, OpenRouter if Qwen is unhealthy.
+- **LLM Gateway: a separate service.** It's the single entry point to all LLMs. It does the health checks and the routing/failover: It has two branches, each local first:
+  - `POST /v1/chat/completions`: Qwen, then Gemini on OpenRouter
+  - `POST /v1/decisions`: OpenDecider-nano, then Jev on OpenRouter (same request and response shape)
+  - When a fallback is used, that message leaves the machine; the `X-LLM-Provider` header says who answered.
+- **Guard Service: no gateway either.** There is no fallback: if it is down, messages and SQL are not let through.
+  - Its scores are an extra layer. Read-only access is guaranteed by query validation, database grants and row-level security.
+  - Text longer than a model's window is checked in overlapping windows, and the highest score counts.
+  - Model revisions are pinned, and no code from the model repos is executed.
+  - Licences: PIGuard is MIT. SQLQueryShield's model page states no licence; it is downloaded from Hugging Face for this PoC and not redistributed here. Check it before any commercial use.
 - **Embedding and reranker: separate microservices**, even though they are light:
   - the embedding service is shared by ingestion and query, so one model version is used for both
   - the reranker needs its own scaling under many concurrent questions
@@ -234,8 +244,13 @@ A separate **Chat Service** (LangGraph) runs these steps:
 | Embedding Service | `uv run embedding-svc` | 8001 |
 | Qwen (llama-server) | `uv run qwen-svc` | 8080 |
 | LLM Gateway | `uv run gateway-svc` | 8003 |
+| Reranker Service | `uv run reranker-svc` | 8002 |
+| Guard Service | `uv run guard-svc` | 8006 |
+| Decision Service | `uv run decision-svc` | 8007 |
 | Ingestion Service | `uv run ingestion-svc` | 8004 |
 | Backend | `uv run poc` | 8000 |
+
+`uv run python scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks Jev on OpenRouter).
 
 One-time setup:
 

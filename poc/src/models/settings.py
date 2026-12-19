@@ -37,6 +37,25 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_URL = os.getenv("OPENROUTER_URL", "https://openrouter.ai/api/v1")
 OPENROUTER_MODEL_ID = os.getenv("OPENROUTER_MODEL_ID", "google/gemini-3.1-flash-lite")
 
+# Guard Service (CPU): prompt injection on user messages, malicious SQL on generated queries.
+# Revisions are pinned, so a changed upstream repo can't silently change a security check.
+PIGUARD_MODEL_ID = os.getenv("PIGUARD_MODEL_ID", "leolee99/PIGuard")
+PIGUARD_REVISION = os.getenv("PIGUARD_REVISION", "dd78b24e330193a22d2293ac66922dd4f982f563")
+SQL_GUARD_MODEL_ID = os.getenv("SQL_GUARD_MODEL_ID", "salmane11/SQLQueryShield")
+SQL_GUARD_REVISION = os.getenv("SQL_GUARD_REVISION", "ca4118e214cbf7af6b9333118ae062c6ee51f6f2")
+GUARD_THRESHOLD = float(os.getenv("GUARD_THRESHOLD", "0.5"))  # unsafe from this score up
+GUARD_PORT = int(os.getenv("GUARD_PORT", "8006"))
+
+# Decision Service (GPU): answers typed questions with probabilities, used to route messages
+DECISION_MODEL_ID = os.getenv("DECISION_MODEL_ID", "manjunathshiva/opendecider-nano")
+DECISION_REVISION = os.getenv("DECISION_REVISION", "1e1f0a7322e446c5ae9bbe840df11680f18a752a")
+DECISION_DEVICE = os.getenv("DECISION_DEVICE", "cuda")
+DECISION_DTYPE = os.getenv("DECISION_DTYPE", "bfloat16")  # half the GPU memory of float32
+DECISION_PORT = int(os.getenv("DECISION_PORT", "8007"))
+DECISION_URL = os.getenv("DECISION_URL", f"http://127.0.0.1:{DECISION_PORT}")
+# Fallback decision model on OpenRouter
+OPENROUTER_DECISION_MODEL_ID = os.getenv("OPENROUTER_DECISION_MODEL_ID", "typesafe/jev-1.14")
+
 # LLM Gateway
 GATEWAY_PORT = int(os.getenv("GATEWAY_PORT", "8003"))
 GATEWAY_HEALTH_INTERVAL_S = float(os.getenv("GATEWAY_HEALTH_INTERVAL_S", "10"))

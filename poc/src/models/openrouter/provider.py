@@ -1,6 +1,6 @@
-"""OpenRouter: the fallback LLM provider (cloud API, OpenAI-compatible).
+"""OpenRouter: the fallback provider (cloud API) for both the LLM and the decision model.
 
-Not a service we run: the LLM Gateway calls it when Qwen is unhealthy.
+Not a service we run: the LLM Gateway calls it when a local model is unhealthy.
 This module holds its connection details and its health check.
 """
 
@@ -11,6 +11,8 @@ from .. import settings
 NAME = "openrouter"
 MODEL = settings.OPENROUTER_MODEL_ID
 CHAT_URL = f"{settings.OPENROUTER_URL}/chat/completions"
+DECISION_MODEL = settings.OPENROUTER_DECISION_MODEL_ID
+DECISION_URL = f"{settings.OPENROUTER_URL}/decisions"
 HEADERS = {"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"}
 
 
