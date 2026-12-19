@@ -9,8 +9,10 @@ dependencies = [
     "docling>=2.159.1",
     "docling-core>=2.110.0",
     "fastapi>=0.168.3",
+    "fastembed>=0.10.0",
     "httpx>=0.29.0",
     "langchain-text-splitters>=1.2.0",
+    "opendecider>=0.9.0",
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.10",
     "pydantic>=2.14.4",
@@ -21,6 +23,7 @@ dependencies = [
     "python-multipart>=0.0.37",
     "qdrant-client>=1.20.1",
     "sentence-transformers>=6.3.0",
+    "torch>=2.16.0",
     "transformers>=5.27.1",
     "uvicorn[standard]>=0.58.0",
 ]
@@ -40,3 +43,12 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = ["ops_assistant", "models", "ingestion", "vectordb"]
+
+# torch from PyTorch's CUDA 13.2 wheels (GPU for the decision model; other services stay on CPU)
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu132" }

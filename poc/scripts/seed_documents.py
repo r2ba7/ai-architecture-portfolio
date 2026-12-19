@@ -2,13 +2,15 @@
 
 For each PDF: POST /documents/preview (Qwen writes the description) -> accept the
 description as-is -> POST /documents/ingest -> poll until done/failed.
-An unchanged file is skipped (same content hash as the live version).
+An unchanged file is skipped (same content hash as the live version), unless --force is given:
+then every file becomes a new version (use it after the ingestion pipeline changed).
 
 Needs the Ingestion Service running (uv run ingestion-svc) and its dependencies.
 
-Run:  uv run python scripts/seed_documents.py
+Run:  uv run python scripts/seed_documents.py [--force]
 """
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -30,14 +32,14 @@ POLL_INTERVAL_S = 0.3
 JOB_TIMEOUT_S = 600
 
 
-def seed(client: httpx.Client, path: Path) -> None:
+def seed(client: httpx.Client, path: Path, force: bool) -> None:
     audience = AUDIENCE.get(path.name, "staff")
     print(f"\n== {path.name} (audience={audience})", flush=True)
     with path.open("rb") as f:
         r = client.post(
             "/documents/preview",
             files={"file": (path.name, f, "application/pdf")},
-            data={"audience": audience, "uploaded_by": SEEDED_BY},
+            data={"audience": audience, "uploaded_by": SEEDED_BY, "force": str(force).lower()},
         )
     r.raise_for_status()
     preview = r.json()
@@ -73,13 +75,16 @@ def seed(client: httpx.Client, path: Path) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--force", action="store_true", help="re-ingest files that haven't changed")
+    args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     with httpx.Client(base_url=settings.INGESTION_URL, timeout=600) as client:
         health = client.get("/health").json()
         if health["status"] != "ok":
             sys.exit(f"Ingestion Service not healthy: {health['dependencies']}")
         for path in sorted(DOCS_DIR.glob("*.pdf")):
-            seed(client, path)
+            seed(client, path, args.force)
         print("\nDocuments:")
         for d in client.get("/documents").json():
             print(f"   {d['document_id']:<32} v{d['version']}  {d['status']:<8} "

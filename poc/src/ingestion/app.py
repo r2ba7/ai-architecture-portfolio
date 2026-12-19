@@ -73,17 +73,22 @@ async def preview(
     uploaded_by: Annotated[str, Form(min_length=1, max_length=100)],
     audience: Annotated[Audience, Form()] = "staff",
     upload_id: Annotated[str | None, Form(pattern=r"^[0-9a-f]{32}$")] = None,
+    force: Annotated[bool, Form()] = False,
 ) -> PreviewOut:
     """Step 1: validate, stage, parse and describe the PDF. Nothing is ingested yet.
 
     Pass your own upload_id to follow the steps with GET /uploads/{upload_id}/progress.
+    force=true makes a new version even if the file is identical to the live one (e.g. after
+    the pipeline itself changed).
     """
     data = await file.read(settings.MAX_UPLOAD_BYTES + 1)
     if len(data) > settings.MAX_UPLOAD_BYTES:
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"File is larger than {settings.MAX_UPLOAD_MB} MB"
         )
-    return await pipeline(request).preview(data, file.filename or "", audience, uploaded_by, upload_id)
+    return await pipeline(request).preview(
+        data, file.filename or "", audience, uploaded_by, upload_id, force
+    )
 
 
 @app.get("/uploads/{upload_id}/progress", response_model=UploadProgressOut)

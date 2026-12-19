@@ -35,6 +35,14 @@ STORAGE_DIR = Path(os.getenv("STORAGE_DIR", str(POC_DIR / "storage")))
 QDRANT_URL = os.getenv("QDRANT_URL", "http://127.0.0.1:6333")
 CHUNKS_COLLECTION = os.getenv("CHUNKS_COLLECTION", "doc_chunks")
 DESCRIPTIONS_COLLECTION = os.getenv("DESCRIPTIONS_COLLECTION", "doc_descriptions")
+BM25_VECTOR = "bm25"  # name of the keyword vector in CHUNKS_COLLECTION
+
+# Keyword search (BM25 through fastembed; runs in-process on the CPU)
+BM25_MODEL_ID = os.getenv("BM25_MODEL_ID", "Qdrant/bm25")
+# How many times a node's own heading counts. On the sample documents, 3 put the right
+# section first for 93 of 102 section titles, against 83 without extra weight.
+BM25_HEADING_WEIGHT = int(os.getenv("BM25_HEADING_WEIGHT", "3"))
+FASTEMBED_CACHE_DIR = Path(os.getenv("FASTEMBED_CACHE_DIR", str(Path.home() / ".cache" / "fastembed")))
 
 # Model services
 EMBEDDING_URL = os.getenv("EMBEDDING_URL", f"http://127.0.0.1:{model_settings.EMBEDDING_PORT}")
@@ -50,6 +58,8 @@ MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "25"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
 # Parsing (Docling layout + PyMuPDF font/link signals)
+# CPU on purpose: Docling's default picks the GPU, whose memory is kept for the LLM and router.
+DOCLING_DEVICE = os.getenv("DOCLING_DEVICE", "cpu")
 HEADING_MAX_WORDS = int(os.getenv("HEADING_MAX_WORDS", "14"))
 # Tagged-PDF heading tags (H1-H6) as the first heading-level signal. Off: on the sample
 # documents the authors' tags gave worse parents than bookmarks/font sizes.

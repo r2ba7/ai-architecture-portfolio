@@ -45,6 +45,7 @@ export type DocumentPreview = {
   current_version: number | null
   next_version: number
   llm_provider: string | null
+  forced: boolean // re-ingesting a file identical to the live version
 }
 
 export type UploadProgress = {
@@ -133,6 +134,7 @@ export const api = {
       file: File,
       audience: Audience,
       uploadId: string,
+      force: boolean,
       onProgress: (fraction: number) => void,
       onUploaded: () => void,
     ) => {
@@ -140,6 +142,7 @@ export const api = {
       form.append('file', file)
       form.append('audience', audience)
       form.append('upload_id', uploadId)
+      form.append('force', String(force))
       return postFormWithProgress<DocumentPreview>(
         '/api/admin/documents/preview', form, onProgress, onUploaded)
     },

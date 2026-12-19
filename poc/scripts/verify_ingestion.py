@@ -3,8 +3,13 @@
 - registry: version, status, chunk count
 - storage: section tree summary and sample chunks from chunks.json
 - limits: every embedded text (heading path + chunk) fits the 512-token window
-- vector DB: chunk vectors == chunk count, one description vector, and vectors carry
-  no text; a vector's chunk_id resolves to its chunk in storage
+- vector DB: every node of the section tree that should be searchable is there, under the
+  right type (chunk / section / document); all have a keyword vector, only chunks an
+  embedding; one description vector; vectors carry no text; a chunk vector's id resolves
+  to its chunk in storage
+- keyword search: searching a section's own title finds that section (or something inside
+  it) among the top 10 candidates, which is what the reranker gets; also reports how often
+  it comes first
 - text quality re-scan of every chunk: U+FFFD, invisible/odd characters, double spaces,
   padded table cells, version stamps ("Last modified ..."), icon glyphs, navigation-like
   runs (must all be zero); URLs and remaining non-ASCII characters are listed for review
@@ -28,8 +33,9 @@ import pymupdf
 from qdrant_client import models
 
 from ingestion import settings
-from ingestion.chunking import embed_text
+from ingestion.chunking import ChunkSet, embed_text, index_nodes
 from ingestion.repository import Repository
+from ingestion.sparse import encode_query
 from ingestion.storage import LocalStorage, get_json, version_prefix
 from ingestion.tokens import SPECIAL_TOKENS, count_tokens
 from ingestion.vector_store import QdrantVectorStore
@@ -52,6 +58,9 @@ DEFECTS = {
 URL_RE = re.compile(r"https?://[^\s)]+")
 ADDED_LINK_RE = re.compile(r"\s*\(https?://[^)\s]*\)")
 NON_ALNUM_RE = re.compile(r"[\W_]+")
+
+
+KEYWORD_TOP_K = 10
 
 
 def comparable(text: str) -> str:
@@ -115,11 +124,57 @@ def scan_text(chunks: list[dict]) -> tuple[bool, list[str]]:
     return ok, lines
 
 
-def doc_filter(document_id: str, version: int) -> models.Filter:
-    return models.Filter(must=[
+def doc_filter(document_id: str, version: int, node_type: str | None = None) -> models.Filter:
+    must = [
         models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id)),
         models.FieldCondition(key="version", match=models.MatchValue(value=version)),
-    ])
+    ]
+    if node_type:
+        must.append(models.FieldCondition(key="node_type", match=models.MatchValue(value=node_type)))
+    return models.Filter(must=must)
+
+
+async def check_index(store: QdrantVectorStore, document_id: str, version: int, data: dict) -> bool:
+    """The stored points are exactly the tree's searchable nodes, with the right vectors."""
+    expected = {n.node_id: n.node_type for n in index_nodes(ChunkSet.from_dict(data))}
+    points, _ = await store.client.scroll(
+        settings.CHUNKS_COLLECTION, scroll_filter=doc_filter(document_id, version),
+        limit=len(expected) + 1000, with_payload=True, with_vectors=True,
+    )
+    stored = {str(p.id): p.payload.get("node_type") for p in points}
+    ok = stored == expected
+    for p in points:
+        vectors = p.vector if isinstance(p.vector, dict) else {"": p.vector}
+        has_bm25 = bool(vectors.get(settings.BM25_VECTOR))
+        ok &= has_bm25 and bool(vectors.get("")) == (p.payload.get("node_type") == "chunk")
+    print(f"searchable nodes: {dict(Counter(stored.values()))}, expected "
+          f"{dict(Counter(expected.values()))}, right vectors on each -> {'OK' if ok else 'FAIL'}")
+    return ok
+
+
+async def check_keyword_search(store: QdrantVectorStore, document_id: str, version: int, data: dict) -> bool:
+    """Search every section title; that section must be in the top candidates."""
+    nodes = {p["node_id"]: p for p in data["parents"]} | {c["chunk_id"]: c for c in data["chunks"]}
+    sections = [p for p in data["parents"] if p["level"] > 0]
+    misses, first, types = [], 0, Counter()
+    for section in sections:
+        path = section["heading_path"]
+        q = encode_query(section["title"])
+        res = await store.client.query_points(
+            settings.CHUNKS_COLLECTION, using=settings.BM25_VECTOR,
+            query=models.SparseVector(indices=q.indices, values=q.values),
+            query_filter=doc_filter(document_id, version), limit=KEYWORD_TOP_K, with_payload=True,
+        )
+        types.update(pt.payload["node_type"] for pt in res.points)
+        hits = [nodes[str(pt.id)]["heading_path"][: len(path)] == path for pt in res.points]
+        first += hits[:1] == [True]
+        if not any(hits):
+            misses.append(" > ".join(path))
+    print(f"keyword search by section title: {len(sections) - len(misses)}/{len(sections)} in the top "
+          f"{KEYWORD_TOP_K}, {first} of them first; candidates by type: {dict(types)}")
+    for m in misses:
+        print(f"   not found: {m}")
+    return not misses
 
 
 async def verify(samples: int, check_coverage: bool) -> bool:
@@ -148,7 +203,11 @@ async def verify(samples: int, check_coverage: bool) -> bool:
             print(f"tokens with heading path + [CLS]/[SEP]: max {max(sizes)}, "
                   f"min {min(sizes)}, limit {settings.EMBEDDING_MAX_TOKENS} -> {'OK' if fits else 'FAIL'}")
 
-            n_vec = await store.count(doc.document_id, v)
+            index_ok = await check_index(store, doc.document_id, v, data)
+            keyword_ok = await check_keyword_search(store, doc.document_id, v, data)
+            print(f"keyword search -> {'OK' if keyword_ok else 'FAIL'}")
+
+            n_vec = await store.count(doc.document_id, v, "chunk")
             n_desc = (await store.client.count(
                 settings.DESCRIPTIONS_COLLECTION, count_filter=doc_filter(doc.document_id, v), exact=True
             )).count
@@ -156,9 +215,9 @@ async def verify(samples: int, check_coverage: bool) -> bool:
             print(f"vectors: {n_vec} chunk vectors / {len(chunks)} chunks in storage, "
                   f"{n_desc} description vector -> {'OK' if counts_ok else 'FAIL'}")
 
-            # Take vectors from the DB and resolve their chunk_ids in storage.
+            # Take chunk vectors from the DB and resolve their chunk_ids in storage.
             points, _ = await store.client.scroll(
-                settings.CHUNKS_COLLECTION, scroll_filter=doc_filter(doc.document_id, v),
+                settings.CHUNKS_COLLECTION, scroll_filter=doc_filter(doc.document_id, v, "chunk"),
                 limit=samples, with_payload=True,
             )
             resolved_ok = True
@@ -189,7 +248,7 @@ async def verify(samples: int, check_coverage: bool) -> bool:
                       f"{len(missing)} not found (judge each: noise or lost content):")
                 for page, text in missing:
                     print(f"   p{page}: {text}")
-            all_ok &= fits and counts_ok and resolved_ok and text_ok
+            all_ok &= index_ok and keyword_ok and fits and counts_ok and resolved_ok and text_ok
     finally:
         await repo.close()
     print("\nALL CHECKS PASSED" if all_ok else "\nSOME CHECKS FAILED")

@@ -67,9 +67,13 @@ async def preview(
     file: Annotated[UploadFile, File()],
     audience: Annotated[str, Form(pattern="^(staff|all)$")] = "staff",
     upload_id: Annotated[str | None, Form(pattern=UPLOAD_ID_PATTERN)] = None,
+    force: Annotated[bool, Form()] = False,
     user: User = Depends(require_admin),
 ) -> Any:
-    """Step 1: upload a PDF; returns the generated description and outline for review."""
+    """Step 1: upload a PDF; returns the generated description and outline for review.
+
+    force=true makes a new version even if the file is identical to the live one.
+    """
     limit = settings.max_upload_mb * 1024 * 1024
     data = await file.read(limit + 1)
     if len(data) > limit:
@@ -83,6 +87,7 @@ async def preview(
         data={
             "audience": audience,
             "uploaded_by": user.username,
+            "force": str(force).lower(),
             **({"upload_id": upload_id} if upload_id else {}),
         },
     )

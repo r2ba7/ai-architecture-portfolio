@@ -222,6 +222,7 @@ button.icon-btn {
 .upload { display: flex; flex-direction: column; gap: 8px; }
 .upload-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .upload-row input[type="file"] { flex: 1; min-width: 200px; padding: 8px; }
+.upload-row .check { display: flex; gap: 6px; align-items: center; flex-basis: 100%; cursor: pointer; }
 select, textarea {
   padding: 9px 12px;
   border: 1px solid var(--border);

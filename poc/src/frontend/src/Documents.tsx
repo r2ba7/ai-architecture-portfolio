@@ -162,6 +162,7 @@ type Phase =
 function Upload({ docs, onIngestStarted }: { docs: DocumentInfo[]; onIngestStarted: () => Promise<void> }) {
   const [file, setFile] = useState<File | null>(null)
   const [audience, setAudience] = useState<Audience>('staff')
+  const [force, setForce] = useState(false)
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [description, setDescription] = useState('')
   const [error, setError] = useState('')
@@ -187,6 +188,7 @@ function Upload({ docs, onIngestStarted }: { docs: DocumentInfo[]; onIngestStart
 
   function reset() {
     setFile(null)
+    setForce(false)
     setPhase({ kind: 'idle' })
     setDescription('')
     if (fileInput.current) fileInput.current.value = ''
@@ -202,7 +204,7 @@ function Upload({ docs, onIngestStarted }: { docs: DocumentInfo[]; onIngestStart
     setPhase({ kind: 'uploading', percent: 0 })
     try {
       const p = await api.documents.preview(
-        file, audience, uploadId,
+        file, audience, uploadId, force,
         (fraction) => setPhase((ph) => (ph.kind === 'uploading' ? { ...ph, percent: Math.round(fraction * 100) } : ph)),
         () => setPhase({ kind: 'processing', uploadId, step: null }),
       )
@@ -246,6 +248,11 @@ function Upload({ docs, onIngestStarted }: { docs: DocumentInfo[]; onIngestStart
             <option value="all">Everyone (incl. customers)</option>
           </select>
           <button disabled={!file || phase.kind !== 'idle'}>Upload</button>
+          <label className="check small muted">
+            <input type="checkbox" checked={force} disabled={phase.kind !== 'idle'}
+              onChange={(e) => setForce(e.target.checked)} />
+            Force re-ingest (new version even if the file is unchanged)
+          </label>
         </form>
       )}
 
@@ -295,6 +302,7 @@ function Review({ preview, description, onDescription, onCancel, onNext }: {
         <span className="muted small">
           {preview.file_name} · {preview.page_count} pages · {AUDIENCE_LABEL[preview.audience]} ·{' '}
           {preview.current_version ? `v${preview.current_version} → ` : ''}v{preview.next_version}
+          {preview.forced && ' (file unchanged, forced)'}
         </span>
         {preview.version_info.length > 0 && (
           <span className="muted small">{preview.version_info.join(' · ')}</span>

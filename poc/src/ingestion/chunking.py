@@ -11,14 +11,15 @@ Rules (agreed design):
 - The embedded text is "Title > L1 > ... > Ln" + the child text and must fit the
   embedding model's 512-token window, so the per-child budget shrinks when the
   heading path is long.
-- Parent (section) nodes are stored with their child ids but not embedded.
+- Parent (section) nodes are stored with their child ids and full text, but not embedded.
+- Keyword search (BM25) covers every level: see `index_nodes`.
 """
 
 import hashlib
 import re
 import uuid
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -29,6 +30,7 @@ from .tokens import SPECIAL_TOKENS, count_tokens, tokenizer
 SEPARATORS = ["\n\n", "\n", ". ", "? ", "! ", "; ", ", ", " ", ""]
 PATH_SEPARATOR = " > "
 MIN_BUDGET = 100  # a heading path leaving less room than this is an error
+NodeType = Literal["chunk", "section", "document"]
 TABLE_DIVIDER_RE = re.compile(r"^\|?\s*:?-{3,}")
 
 
@@ -62,6 +64,10 @@ class ParentNode:
     level: int
     position: int  # order among its sibling sections
     pages: list[int]
+    # Everything under the heading, subsections included. The document root holds only the
+    # title: a whole document is never returned as one match.
+    text: str
+    token_count: int
     section_ids: list[str] = field(default_factory=list)  # child sections
     chunk_ids: list[str] = field(default_factory=list)  # child chunks, in order
 
@@ -73,6 +79,20 @@ class ChunkSet:
 
     def to_dict(self) -> dict[str, Any]:
         return {"parents": [asdict(p) for p in self.parents], "chunks": [asdict(c) for c in self.chunks]}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ChunkSet":
+        return cls(parents=[ParentNode(**p) for p in data["parents"]],
+                   chunks=[Chunk(**c) for c in data["chunks"]])
+
+
+@dataclass(frozen=True)
+class IndexNode:
+    """One searchable node. Every node gets a keyword vector; only chunks are also embedded."""
+
+    node_id: str
+    node_type: NodeType
+    text: str  # for the keyword vector: heading path + the node's text, own heading weighted
 
 
 @dataclass
@@ -90,6 +110,35 @@ def embed_text(heading_path: list[str], text: str) -> str:
     return f"{PATH_SEPARATOR.join(heading_path)}\n\n{text}"
 
 
+def section_text(section: Section) -> str:
+    """A section's own content followed by its subsections, each under its heading."""
+    parts = [b.text for b in section.blocks]
+    for sub in section.sections:
+        parts += [sub.title, section_text(sub)]
+    return "\n\n".join(p for p in parts if p)
+
+
+def _keyword_text(heading_path: list[str], text: str) -> str:
+    """Repeat the node's own heading, so a match there counts more than one in the body."""
+    extra = [heading_path[-1]] * (settings.BM25_HEADING_WEIGHT - 1)
+    return "\n".join([text, *extra])
+
+
+def index_nodes(chunks: ChunkSet) -> list[IndexNode]:
+    """Every level of the tree as searchable nodes: chunks, sections, and the document title.
+
+    A section that is one unsplit chunk has exactly that chunk's text, so it is not added twice.
+    """
+    nodes = [IndexNode(c.chunk_id, "chunk", _keyword_text(c.heading_path, c.embed_text)) for c in chunks.chunks]
+    for p in chunks.parents:
+        if p.level == 0:
+            nodes.append(IndexNode(p.node_id, "document", _keyword_text(p.heading_path, p.title)))
+        elif p.section_ids or len(p.chunk_ids) > 1:
+            text = embed_text(p.heading_path, p.text)
+            nodes.append(IndexNode(p.node_id, "section", _keyword_text(p.heading_path, text)))
+    return nodes
+
+
 def chunk_document(parsed: ParsedDocument, document_id: str, version: int) -> ChunkSet:
     out = ChunkSet(parents=[], chunks=[])
     counter = {"section": 0, "chunk": 0}
@@ -100,6 +149,7 @@ def chunk_document(parsed: ParsedDocument, document_id: str, version: int) -> Ch
         return str(uuid.uuid5(uuid.NAMESPACE_URL, name))  # deterministic per version
 
     def visit(section: Section, path: list[str], parent: ParentNode | None, position: int) -> ParentNode:
+        text = section_text(section) if parent else section.title
         node = ParentNode(
             node_id=new_id("section"),
             parent_id=parent.node_id if parent else None,
@@ -108,6 +158,8 @@ def chunk_document(parsed: ParsedDocument, document_id: str, version: int) -> Ch
             level=section.level,
             position=position,
             pages=section.pages,
+            text=text,
+            token_count=count_tokens(text),
         )
         out.parents.append(node)
         budget = _budget(path)

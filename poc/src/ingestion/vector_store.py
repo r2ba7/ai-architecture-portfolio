@@ -1,11 +1,13 @@
 """Vector DB behind a small interface.
 
-The vector DB holds only embeddings, IDs and the minimal metadata needed to
-filter (document_id, version, audience). Chunk text and the section tree live in
-object storage (chunks.json); a match is resolved there by chunk_id.
+The vector DB holds only vectors, IDs and the minimal metadata needed to filter
+(document_id, version, audience, node_type). Chunk text and the section tree live in
+object storage (chunks.json); a match is resolved there by its id.
 
 Two collections:
-    doc_chunks        one point per child chunk     (point id = chunk_id)
+    doc_chunks        one point per searchable node (point id = chunk_id or section node_id)
+                        chunk:              dense embedding + BM25 keyword vector
+                        section, document:  BM25 keyword vector only
     doc_descriptions  one point per document version (its description, for routing)
 """
 
@@ -15,6 +17,8 @@ from typing import Protocol
 from qdrant_client import AsyncQdrantClient, models
 
 from . import settings
+from .chunking import NodeType
+from .sparse import SparseVector
 
 
 @dataclass(frozen=True)
@@ -26,24 +30,38 @@ class VectorPoint:
     audience: str  # "staff" | "all"
 
 
+@dataclass(frozen=True)
+class NodePoint:
+    id: str  # chunk_id, or the node_id of a section / the document root
+    node_type: NodeType
+    bm25: SparseVector
+    dense: list[float] | None  # chunks only
+    document_id: str
+    version: int
+    audience: str
+
+
 class VectorStore(Protocol):
     async def ensure_collections(self) -> None: ...
-    async def upsert_chunks(self, points: list[VectorPoint]) -> None: ...
+    async def upsert_nodes(self, points: list[NodePoint]) -> None: ...
     async def upsert_description(self, point: VectorPoint) -> None: ...
     async def delete_document(
         self, document_id: str, *, only_version: int | None = None, keep_version: int | None = None
     ) -> None: ...
-    async def count(self, document_id: str, version: int) -> int: ...
+    async def count(
+        self, document_id: str, version: int, node_type: NodeType | None = None
+    ) -> int: ...
     async def check(self) -> str: ...
 
 
 class QdrantVectorStore:
-    """VectorStore backed by a Qdrant server (cosine distance)."""
+    """VectorStore backed by a Qdrant server (cosine distance + BM25 with server-side IDF)."""
 
     PAYLOAD_INDEXES = {
         "document_id": models.PayloadSchemaType.KEYWORD,
         "version": models.PayloadSchemaType.INTEGER,
         "audience": models.PayloadSchemaType.KEYWORD,
+        "node_type": models.PayloadSchemaType.KEYWORD,
     }
 
     def __init__(self, url: str = settings.QDRANT_URL, dim: int = settings.EMBEDDING_DIM) -> None:
@@ -53,24 +71,47 @@ class QdrantVectorStore:
 
     async def ensure_collections(self) -> None:
         for name in self.collections:
-            if await self.client.collection_exists(name):
-                continue
-            await self.client.create_collection(
-                name,
-                vectors_config=models.VectorParams(size=self.dim, distance=models.Distance.COSINE),
-            )
+            if not await self.client.collection_exists(name):
+                await self.client.create_collection(
+                    name,
+                    vectors_config=models.VectorParams(size=self.dim, distance=models.Distance.COSINE),
+                )
+            info = await self.client.get_collection(name)
+            # Added separately, so a collection made before keyword search is upgraded in place.
+            if name == settings.CHUNKS_COLLECTION and settings.BM25_VECTOR not in (
+                info.config.params.sparse_vectors or {}
+            ):
+                await self.client.create_vector_name(
+                    name,
+                    settings.BM25_VECTOR,
+                    models.SparseVectorNameConfig(
+                        sparse=models.SparseVectorConfig(modifier=models.Modifier.IDF)
+                    ),
+                )
             for field, schema in self.PAYLOAD_INDEXES.items():
-                await self.client.create_payload_index(name, field, field_schema=schema)
+                if field not in info.payload_schema:
+                    await self.client.create_payload_index(name, field, field_schema=schema)
 
     @staticmethod
     def _to_qdrant(p: VectorPoint) -> models.PointStruct:
         payload = {"document_id": p.document_id, "version": p.version, "audience": p.audience}
         return models.PointStruct(id=p.id, vector=p.vector, payload=payload)
 
-    async def upsert_chunks(self, points: list[VectorPoint]) -> None:
+    @staticmethod
+    def _node_to_qdrant(p: NodePoint) -> models.PointStruct:
+        vector: dict = {
+            settings.BM25_VECTOR: models.SparseVector(indices=p.bm25.indices, values=p.bm25.values)
+        }
+        if p.dense is not None:
+            vector[""] = p.dense  # the collection's default (unnamed) vector
+        payload = {"document_id": p.document_id, "version": p.version, "audience": p.audience,
+                   "node_type": p.node_type}
+        return models.PointStruct(id=p.id, vector=vector, payload=payload)
+
+    async def upsert_nodes(self, points: list[NodePoint]) -> None:
         if points:
             await self.client.upsert(
-                settings.CHUNKS_COLLECTION, [self._to_qdrant(p) for p in points], wait=True
+                settings.CHUNKS_COLLECTION, [self._node_to_qdrant(p) for p in points], wait=True
             )
 
     async def upsert_description(self, point: VectorPoint) -> None:
@@ -98,14 +139,17 @@ class QdrantVectorStore:
         for name in self.collections:
             await self.client.delete(name, points_selector=selector, wait=True)
 
-    async def count(self, document_id: str, version: int) -> int:
-        flt = models.Filter(
-            must=[
-                models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id)),
-                models.FieldCondition(key="version", match=models.MatchValue(value=version)),
-            ]
+    async def count(self, document_id: str, version: int, node_type: NodeType | None = None) -> int:
+        """Stored nodes of one document version, optionally of one type."""
+        must = [
+            models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id)),
+            models.FieldCondition(key="version", match=models.MatchValue(value=version)),
+        ]
+        if node_type is not None:
+            must.append(models.FieldCondition(key="node_type", match=models.MatchValue(value=node_type)))
+        res = await self.client.count(
+            settings.CHUNKS_COLLECTION, count_filter=models.Filter(must=must), exact=True
         )
-        res = await self.client.count(settings.CHUNKS_COLLECTION, count_filter=flt, exact=True)
         return res.count
 
     async def check(self) -> str:

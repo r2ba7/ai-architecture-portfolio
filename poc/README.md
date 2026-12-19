@@ -93,7 +93,7 @@ Admins upload policy PDFs; the **Ingestion Service** turns them into searchable 
 
 1. **Health gate.** Before any work (preview or ingest), the service checks PostgreSQL, the Embedding Service, the LLM Gateway, the vector DB and object storage (write probe). If any fails, it stops with a 503 naming the failed dependency. `GET /health` reports each one.
 2. **Upload → preview.** The PDF is validated (`.pdf`, `%PDF-` header, readable, not encrypted, ≤ 25 MB), staged in object storage, parsed, and Qwen (through the LLM Gateway) writes a 2–4 sentence **description** from a **document map**: title + file name + the full heading tree + the first ~500 tokens of text. Qwen never sees the whole PDF. The admin also picks the **audience**: `staff` (admin + employee, the default) or `all` (customers too).
-3. **Review → Next.** The admin can edit the description, then presses **Next**. A background job runs: chunk → `chunks.json` to storage → embed → vectors to the vector DB. Status: `pending → processing → done | failed`.
+3. **Review → Next.** The admin can edit the description, then presses **Next**. A background job runs: chunk → `chunks.json` to storage → embed the chunks → BM25 keyword vectors for every level → vectors to the vector DB. Status: `pending → processing → done | failed`.
 
 **Progress in the admin panel:**
 
@@ -101,7 +101,7 @@ Admins upload policy PDFs; the **Ingestion Service** turns them into searchable 
 |---|---|---|
 | Upload | uploaded bytes, as a percentage | XMLHttpRequest upload events |
 | Preview | Validating, Checking services, Storing the upload, Parsing PDF layout, Normalizing text, Writing the description (LLM) | the browser picks the `upload_id` and polls it |
-| Ingestion job | chunking → embedding n/total → storing vectors → verifying → done, with a percentage | stored on the version row |
+| Ingestion job | chunking → embedding n/total → keyword vectors → storing vectors → verifying → done, with a percentage | stored on the version row |
 
 A re-uploaded document is listed again as soon as its new version starts.
 
@@ -109,6 +109,7 @@ A re-uploaded document is listed again as soon as its new version starts.
 
 - `document_id` is stable per logical document (the file name, slugified); `version` increments; `content_hash` is the file's SHA-256.
 - Same hash as the live version → skipped with a message.
+- **Force re-ingest** makes a new version even if the file is unchanged, for when the pipeline itself changed: the checkbox in the admin panel, `force=true` in the API, or `scripts/seed_documents.py --force`.
 - Changed file → new version. When it is done it goes live; the old version is marked `superseded` and its vectors are removed. Its files stay in storage.
 - A failed job leaves the previous version live.
 - Delete removes the document's vectors and marks it `deleted`; files are kept.
@@ -116,9 +117,9 @@ A re-uploaded document is listed again as soon as its new version starts.
 
 ### 4.3 Storage split
 
-- **Object storage** (local folder `poc/storage/`, behind a put/get/exists/delete interface, so it can be swapped for S3/MinIO): `documents/{document_id}/v{n}/original.pdf`, `parsed.json` and `chunks.json`. `chunks.json` holds the section tree (parent nodes with their child ids) and every chunk's text, heading path, pages, position and hash.
-- **Vector DB** holds only embeddings + IDs + filter metadata: `chunk_id`, `document_id`, `version`, `audience`. No text. A match is resolved by `chunk_id` in storage.
-- **Vector DB choice: Qdrant**, the real server (Windows binary from Qdrant's GitHub releases) as its own process on port 6333, cosine distance, 768 dims. Two collections: `doc_chunks` (one point per chunk) and `doc_descriptions` (one point per document version, for routing questions to documents).
+- **Object storage** (local folder `poc/storage/`, behind a put/get/exists/delete interface, so it can be swapped for S3/MinIO): `documents/{document_id}/v{n}/original.pdf`, `parsed.json` and `chunks.json`. `chunks.json` holds the section tree (parent nodes with their child ids and full text) and every chunk's text, heading path, pages, position and hash.
+- **Vector DB** holds only vectors + IDs + filter metadata: the node's id, `document_id`, `version`, `audience`, `node_type`. No text. A match is resolved by its id in storage.
+- **Vector DB choice: Qdrant**, the real server (Windows binary from Qdrant's GitHub releases) as its own process on port 6333, cosine distance, 768 dims. Two collections: `doc_chunks` (one point per searchable node, see 4.7) and `doc_descriptions` (one point per document version, for routing questions to documents).
 
 ### 4.4 Parsing
 
@@ -198,20 +199,34 @@ It also runs a **coverage check**. Every text line of the original PDF is looked
 - Sizes are measured in **BGE tokens**: max **350**, overlap ~**40** (about one sentence).
 - A list stays with its lead-in sentence. A table stays whole, or is split by rows with the header repeated.
 - The **embedded text** is `Title > L1 > … > Ln` + the child text, always ≤ 512 tokens. The child budget shrinks when the heading path is long.
-- **Parent** section nodes are stored with their child ids but not embedded.
+- **Parent** section nodes are stored with their child ids and full text, but not embedded.
 
-### 4.7 Retrieval (planned, not implemented yet)
+### 4.7 What is searchable
 
-Agreed rules for the next step:
+Dense search covers the chunks; keyword search covers every level, so words in a heading or spread over a whole section can match the section itself.
 
-1. Route the question to the top documents by their description vectors, filtered by the user's audience.
-2. Search the chunks of those documents.
-3. Rerank the results.
-4. Expand each hit:
-   - add the hit's previous and next sibling chunks
-   - auto-merge into the parent section only if ≥ 50% of its children were retrieved and it fits a token budget, one level up at most
+| `node_type` | Text indexed | Dense (BGE) | Keyword (BM25) |
+|---|---|---|---|
+| `chunk` | heading path + chunk | yes | yes |
+| `section` | heading path + everything under it, subsections included | no | yes |
+| `document` | title only | no | yes |
 
-### 4.8 Running it
+- BM25 runs in-process with `fastembed` (`Qdrant/bm25`: stemming + stop words); Qdrant applies IDF at query time. It has no 512-token limit, so long sections are indexed whole.
+- A node's own heading counts 3 times (`BM25_HEADING_WEIGHT`). Across all four documents, this put the right section first for 93 of 102 section titles, against 83 without it.
+- A section that is a single unsplit chunk has the same text as that chunk, so it isn't added twice.
+- The document node holds only the title: a whole document is never returned as one match.
+
+### 4.8 Retrieval (agreed, not implemented yet)
+
+A separate **Chat Service** (LangGraph) runs these steps:
+
+1. **Guard**: PIGuard checks the user's message for prompt injection.
+2. **Router**: OpenDecider-nano (local) picks `documents`, `orders` or `other`; Jev on OpenRouter is the fallback, through the LLM Gateway. `orders` answers "unavailable" until the SQL agent exists; `other` gets a polite refusal.
+3. **Search**: dense and BM25 in parallel, filtered by the user's audience, fused with RRF.
+4. **Rerank**: between a section and a chunk inside it, the higher score wins. A winning chunk also brings its previous and next siblings.
+5. **Answer**: Qwen answers from the winning text, with citations.
+
+### 4.9 Running it
 
 | Service | Command (from `poc/`) | Port |
 |---|---|---|
@@ -226,4 +241,4 @@ One-time setup:
 
 - `uv run python scripts/setup_documents_db.py`: creates the registry tables.
 - `uv run python scripts/seed_documents.py`: ingests the four PDFs through the same API. Stripe Shop Terms → `all`; the others → `staff`.
-- `uv run python scripts/verify_ingestion.py`: checks the result. Embedded texts fit in 512 tokens, vector count = chunk count, every `chunk_id` resolves in storage, and the text re-scan finds nothing. Then it lists the PDF lines the coverage check didn't find (`--no-coverage` skips this).
+- `uv run python scripts/verify_ingestion.py`: checks the result. Embedded texts fit in 512 tokens, every searchable node is stored with the right vectors, every `chunk_id` resolves in storage, each section is found by its own title in the keyword top 10, and the text re-scan finds nothing. Then it lists the PDF lines the coverage check didn't find (`--no-coverage` skips this).

@@ -41,6 +41,7 @@ class PreviewOut(BaseModel):
     current_version: int | None  # live version, if the document exists
     next_version: int
     llm_provider: str | None
+    forced: bool = False  # re-ingesting a file identical to the live version, on request
 
 
 class UploadProgressOut(BaseModel):

@@ -70,6 +70,8 @@ class GatewayClient:
             "max_tokens": max_tokens,
             # llama-server (Qwen): skip the thinking phase; other providers ignore it.
             "chat_template_kwargs": {"enable_thinking": False},
+            # One-off prompts: nothing to reuse, so keep them out of Qwen's KV cache.
+            "cache_prompt": False,
         }
         r = await self.http.post(f"{self.base_url}/v1/chat/completions", json=body)
         r.raise_for_status()

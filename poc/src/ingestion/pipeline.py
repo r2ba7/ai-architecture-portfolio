@@ -1,11 +1,11 @@
 """Ingestion pipeline: preview (step 1) and ingest job (step 2), plus delete.
 
-Step 1, preview: validate the PDF -> health gate -> skip if unchanged -> stage the
+Step 1, preview: validate the PDF -> health gate -> skip if unchanged (unless forced) -> stage the
   file in object storage -> parse -> normalize -> LLM description from the document map.
   Its current step is reported by UploadTracker while the request runs.
 Step 2, ingest (after the admin presses Next): health gate -> register a new
-  pending version -> background job: chunk -> chunks.json to storage -> embed ->
-  vectors to the vector DB -> the new version goes live, the old one is superseded
+  pending version -> background job: chunk -> chunks.json to storage -> embed the
+  chunks -> BM25 keyword vectors for every level -> vectors to the vector DB -> the new version goes live, the old one is superseded
   and its vectors removed. Stage and percent are stored on the version row.
 """
 
@@ -21,7 +21,7 @@ import pymupdf
 from fastapi import HTTPException, status
 
 from . import settings
-from .chunking import chunk_document
+from .chunking import chunk_document, index_nodes
 from .clients import EmbeddingClient, GatewayClient
 from .description import generate_description
 from .health import CheckResult, check_all, require_healthy
@@ -29,8 +29,9 @@ from .normalize import normalize_document
 from .parsing import ParsedDocument, parse_pdf
 from .repository import DocumentRow, Repository
 from .schemas import Audience, DocumentOut, IngestOut, OutlineEntry, PreviewOut, UploadProgressOut
+from .sparse import encode_documents
 from .storage import ObjectStorage, get_json, put_json, upload_prefix, version_prefix
-from .vector_store import VectorPoint, VectorStore
+from .vector_store import NodePoint, VectorPoint, VectorStore
 
 log = logging.getLogger("ingestion.pipeline")
 
@@ -143,20 +144,25 @@ class IngestionPipeline:
 
     # --- step 1: preview -----------------------------------------------------------
     async def preview(
-        self, data: bytes, file_name: str, audience: Audience, uploaded_by: str, upload_id: str | None = None
+        self, data: bytes, file_name: str, audience: Audience, uploaded_by: str,
+        upload_id: str | None = None, force: bool = False,
     ) -> PreviewOut:
-        """upload_id may be chosen by the client, so it can poll the progress while this runs."""
+        """upload_id may be chosen by the client, so it can poll the progress while this runs.
+
+        force: prepare a new version even if the file is identical to the live one.
+        """
         upload_id = upload_id or uuid.uuid4().hex
         staged = f"{upload_prefix(upload_id)}/original.pdf"
         if self.uploads.get(upload_id) or await self.storage.exists(staged):
             raise HTTPException(status.HTTP_409_CONFLICT, "upload_id already used")
         try:
-            return await self._preview(data, file_name, audience, uploaded_by, upload_id)
+            return await self._preview(data, file_name, audience, uploaded_by, upload_id, force)
         finally:
             self.uploads.finish(upload_id)
 
     async def _preview(
-        self, data: bytes, file_name: str, audience: Audience, uploaded_by: str, upload_id: str
+        self, data: bytes, file_name: str, audience: Audience, uploaded_by: str, upload_id: str,
+        force: bool,
     ) -> PreviewOut:
         self.uploads.step(upload_id, 1)
         page_count = validate_pdf(data, file_name)
@@ -167,7 +173,8 @@ class IngestionPipeline:
         content_hash = hashlib.sha256(data).hexdigest()
         live = await self.repo.live_version(document_id)
         next_version = await self.repo.next_version_number(document_id)
-        if live and live.content_hash == content_hash:
+        unchanged = live is not None and live.content_hash == content_hash
+        if unchanged and not force:
             return PreviewOut(
                 status="unchanged",
                 message=f"Identical to the live version v{live.version}; nothing to ingest.",
@@ -203,7 +210,7 @@ class IngestionPipeline:
             page_count=page_count, heading_source=parsed.heading_source,
             version_info=parsed.version_info, content_hash=content_hash,
             current_version=live.version if live else None, next_version=next_version,
-            llm_provider=provider,
+            llm_provider=provider, forced=unchanged,
         )
         await put_json(self.storage, f"{prefix}/parsed.json", parsed.to_dict())
         await put_json(self.storage, f"{prefix}/preview.json",
@@ -220,7 +227,7 @@ class IngestionPipeline:
         document_id = preview["document_id"]
 
         live = await self.repo.live_version(document_id)
-        if live and live.content_hash == preview["content_hash"]:
+        if live and live.content_hash == preview["content_hash"] and not preview.get("forced"):
             await self.storage.delete_prefix(prefix)
             return IngestOut(document_id=document_id, version=live.version, status="unchanged",
                              message=f"Identical to the live version v{live.version}; skipped.")
@@ -279,10 +286,14 @@ class IngestionPipeline:
 
             await progress(f"embedding 0/{len(chunks.chunks)}", 15)
             vectors = await self.embedder.embed_documents([c.embed_text for c in chunks.chunks], embedded)
+            await progress("keyword vectors", 86)
+            nodes = index_nodes(chunks)
+            keywords = await asyncio.to_thread(encode_documents, [n.text for n in nodes])
             await progress("storing vectors", 88)
-            await self.vectors.upsert_chunks([
-                VectorPoint(c.chunk_id, v, document_id, version, row.audience)
-                for c, v in zip(chunks.chunks, vectors, strict=True)
+            dense = {c.chunk_id: v for c, v in zip(chunks.chunks, vectors, strict=True)}
+            await self.vectors.upsert_nodes([
+                NodePoint(n.node_id, n.node_type, k, dense.get(n.node_id), document_id, version, row.audience)
+                for n, k in zip(nodes, keywords, strict=True)
             ])
             [desc_vector] = await self.embedder.embed_documents([f"{row.title}\n\n{row.description}"])
             await self.vectors.upsert_description(VectorPoint(
@@ -291,8 +302,8 @@ class IngestionPipeline:
             ))
             await progress("verifying", 95)
             stored = await self.vectors.count(document_id, version)
-            if stored != len(chunks.chunks):
-                raise RuntimeError(f"Vector count {stored} != chunk count {len(chunks.chunks)}")
+            if stored != len(nodes):
+                raise RuntimeError(f"Vector DB holds {stored} nodes, expected {len(nodes)}")
 
             # Go live, then remove the previous version's vectors (its files stay in storage).
             previous = await self.repo.go_live(document_id, version, len(chunks.chunks))

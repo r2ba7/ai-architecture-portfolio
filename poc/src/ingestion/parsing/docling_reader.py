@@ -12,11 +12,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from docling.datamodel.accelerator_options import AcceleratorOptions
 from docling.datamodel.base_models import DocumentStream, InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc import DoclingDocument, ListItem, TableItem
 
+from .. import settings
 from .links import insert_links
 from .pdf_signals import PUA_RE, PdfSignals, Span, dominant_style
 
@@ -53,7 +55,11 @@ docling_lock = threading.Lock()  # Docling's converter (and pdfium) isn't docume
 @lru_cache(maxsize=1)
 def _converter() -> DocumentConverter:
     # Text PDFs only: OCR off. Table structure on, so tables come out as rows/columns.
-    opts = PdfPipelineOptions(do_ocr=False, do_table_structure=True)
+    opts = PdfPipelineOptions(
+        do_ocr=False,
+        do_table_structure=True,
+        accelerator_options=AcceleratorOptions(device=settings.DOCLING_DEVICE),
+    )
     return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
 
 
