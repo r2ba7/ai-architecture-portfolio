@@ -12,14 +12,23 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(ROOT / ".env")
 
-# Embedding Service (CPU)
+
+
+def torch_dtype(device: str) -> str:
+    """Half precision on the GPU (half the memory); CPUs are slow at it."""
+    return "float16" if device.startswith("cuda") else "float32"
+
+
+# Embedding Service
+EMBEDDING_DEVICE = os.getenv("EMBEDDING_DEVICE", "cpu")  # or "cuda"
 EMBEDDING_MODEL_ID = os.getenv("EMBEDDING_MODEL_ID", "BAAI/bge-base-en-v1.5")
 EMBEDDING_QUERY_PREFIX = os.getenv(
     "EMBEDDING_QUERY_PREFIX", "Represent this sentence for searching relevant passages: "
 )
 EMBEDDING_PORT = int(os.getenv("EMBEDDING_PORT", "8001"))
 
-# Reranker Service (CPU)
+# Reranker Service
+RERANKER_DEVICE = os.getenv("RERANKER_DEVICE", "cuda")  # or "cpu"
 RERANKER_MODEL_ID = os.getenv("RERANKER_MODEL_ID", "BAAI/bge-reranker-base")
 RERANKER_PORT = int(os.getenv("RERANKER_PORT", "8002"))
 
@@ -37,13 +46,14 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_URL = os.getenv("OPENROUTER_URL", "https://openrouter.ai/api/v1")
 OPENROUTER_MODEL_ID = os.getenv("OPENROUTER_MODEL_ID", "google/gemini-3.1-flash-lite")
 
-# Guard Service (CPU): prompt injection on user messages, malicious SQL on generated queries.
+# Guard Service: prompt injection on user messages, malicious SQL on generated queries.
 # Revisions are pinned, so a changed upstream repo can't silently change a security check.
 PIGUARD_MODEL_ID = os.getenv("PIGUARD_MODEL_ID", "leolee99/PIGuard")
 PIGUARD_REVISION = os.getenv("PIGUARD_REVISION", "dd78b24e330193a22d2293ac66922dd4f982f563")
 SQL_GUARD_MODEL_ID = os.getenv("SQL_GUARD_MODEL_ID", "salmane11/SQLQueryShield")
 SQL_GUARD_REVISION = os.getenv("SQL_GUARD_REVISION", "ca4118e214cbf7af6b9333118ae062c6ee51f6f2")
 GUARD_THRESHOLD = float(os.getenv("GUARD_THRESHOLD", "0.5"))  # unsafe from this score up
+GUARD_DEVICE = os.getenv("GUARD_DEVICE", "cpu")  # or "cuda"
 GUARD_PORT = int(os.getenv("GUARD_PORT", "8006"))
 
 # Decision Service (GPU): answers typed questions with probabilities, used to route messages
@@ -56,7 +66,8 @@ DECISION_URL = os.getenv("DECISION_URL", f"http://127.0.0.1:{DECISION_PORT}")
 # Fallback decision model on OpenRouter
 OPENROUTER_DECISION_MODEL_ID = os.getenv("OPENROUTER_DECISION_MODEL_ID", "typesafe/jev-1.14")
 
-# LLM Gateway
+# Gateways, one service each: LLMs (GATEWAY_*) and decision models
+DECISION_GATEWAY_PORT = int(os.getenv("DECISION_GATEWAY_PORT", "8009"))
 GATEWAY_PORT = int(os.getenv("GATEWAY_PORT", "8003"))
 GATEWAY_HEALTH_INTERVAL_S = float(os.getenv("GATEWAY_HEALTH_INTERVAL_S", "10"))
 GATEWAY_TIMEOUT_S = float(os.getenv("GATEWAY_TIMEOUT_S", "120"))

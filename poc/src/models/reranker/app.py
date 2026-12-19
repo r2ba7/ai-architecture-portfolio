@@ -13,11 +13,17 @@ from sentence_transformers import CrossEncoder
 from .. import settings
 
 state: dict = {}
+# On CPU, padding every pair to the longest in a batch costs more than batching gains.
+BATCH_SIZE = 8 if settings.RERANKER_DEVICE.startswith("cuda") else 1
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    state["model"] = CrossEncoder(settings.RERANKER_MODEL_ID, device="cpu")
+    state["model"] = CrossEncoder(
+        settings.RERANKER_MODEL_ID,
+        device=settings.RERANKER_DEVICE,
+        model_kwargs={"dtype": settings.torch_dtype(settings.RERANKER_DEVICE)},
+    )
     yield
     state.clear()
 
@@ -47,7 +53,7 @@ async def rerank(body: RerankRequest) -> RerankResponse:
     if model is None:
         raise HTTPException(503, "Model not loaded")
     pairs = [(body.query, d) for d in body.documents]
-    scores = await run_in_threadpool(model.predict, pairs)
+    scores = await run_in_threadpool(model.predict, pairs, batch_size=BATCH_SIZE)
     ranked = sorted(
         (RerankItem(index=i, score=float(s)) for i, s in enumerate(scores)),
         key=lambda r: r.score,
@@ -60,7 +66,7 @@ async def rerank(body: RerankRequest) -> RerankResponse:
 async def health() -> dict:
     if state.get("model") is None:
         raise HTTPException(503, "Model not loaded")
-    return {"status": "ok", "model": settings.RERANKER_MODEL_ID}
+    return {"status": "ok", "model": settings.RERANKER_MODEL_ID, "device": settings.RERANKER_DEVICE}
 
 
 def run() -> None:

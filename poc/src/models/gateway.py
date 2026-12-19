@@ -1,0 +1,137 @@
+"""What the LLM Gateway and the Decision Gateway share: local first, OpenRouter as fallback.
+
+Each gateway is its own service with its own ordered provider list. A background task checks
+every provider's health every few seconds; a failed call to a local model also falls
+through to the next provider. The provider that answered is returned in the X-LLM-Provider
+header.
+"""
+
+import asyncio
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from . import settings
+from .openrouter import provider as openrouter
+
+log = logging.getLogger("gateway")
+
+
+@dataclass
+class Provider:
+    name: str
+    url: str
+    model: str
+    headers: dict[str, str] = field(default_factory=dict)
+    health_url: str | None = None  # None: OpenRouter, checked through its key endpoint
+    healthy: bool = False
+    checked_at: float | None = None
+    detail: str = "not checked yet"
+
+    def set_health(self, healthy: bool, detail: str) -> None:
+        self.healthy, self.detail, self.checked_at = healthy, detail, time.time()
+
+    def report(self) -> dict:
+        return {"healthy": self.healthy, "checked_at": self.checked_at, "detail": self.detail,
+                "model": self.model}
+
+
+class Gateway:
+    def __init__(self, providers: list[Provider]) -> None:
+        self.providers = providers  # order = priority
+        self.client: httpx.AsyncClient | None = None  # open while the service runs
+
+    @asynccontextmanager
+    async def lifespan(self, app: FastAPI):
+        self.client = httpx.AsyncClient(timeout=settings.GATEWAY_TIMEOUT_S)
+        task = asyncio.create_task(self._health_loop())
+        yield
+        task.cancel()
+        await self.client.aclose()
+
+    async def _check(self, p: Provider) -> None:
+        if p.health_url is None:
+            p.set_health(*await openrouter.check_health(self.client))
+            return
+        try:
+            r = await self.client.get(p.health_url, timeout=3)
+            ok = r.status_code == 200
+            detail = r.json().get("status", "ok") if ok else f"HTTP {r.status_code}"
+        except (httpx.HTTPError, ValueError) as e:
+            ok, detail = False, type(e).__name__
+        p.set_health(ok, detail)
+
+    async def _health_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.gather(*(self._check(p) for p in self.providers))
+            except Exception:
+                log.exception("Health check round failed")  # never let the loop die
+            await asyncio.sleep(settings.GATEWAY_HEALTH_INTERVAL_S)
+
+    async def call(self, payload: dict[str, Any]) -> Response:
+        """Send the request to the first healthy provider; on failure, try the next one.
+
+        With "stream": true the provider's events are passed on as they arrive. Once the first
+        one is out there is no way back, so a provider can only be replaced before that.
+        """
+        errors: dict[str, str] = {}
+        for p in self.providers:
+            if not p.healthy:
+                continue
+            body = {**payload, "model": p.model}
+            try:
+                if payload.get("stream"):
+                    return await self._open_stream(p, body)
+                r = await self.client.post(p.url, json=body, headers=p.headers)
+                r.raise_for_status()
+                return JSONResponse(r.json(), headers={"X-LLM-Provider": p.name})
+            except (httpx.HTTPError, ValueError) as e:
+                rejected = isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 400
+                detail = e.response.text[:200] if isinstance(e, httpx.HTTPStatusError) else str(e)
+                errors[p.name] = f"{type(e).__name__}: {detail}"
+                log.warning("Provider %s failed: %s", p.name, errors[p.name])
+                # A 400 means this request was bad, not that the local model is down.
+                if p.health_url and not rejected:
+                    p.set_health(False, "call failed")
+        raise HTTPException(503, {"message": "No provider could answer", "errors": errors})
+
+    async def _open_stream(self, p: Provider, body: dict[str, Any]) -> StreamingResponse:
+        request = self.client.build_request("POST", p.url, json=body, headers=p.headers)
+        r = await self.client.send(request, stream=True)
+        try:
+            if r.is_error:
+                await r.aread()  # the error text is needed for the log
+                r.raise_for_status()
+            chunks = r.aiter_bytes()
+            first = await anext(chunks, b"")  # wait for it here, while failing over is possible
+        except BaseException:
+            await r.aclose()
+            raise
+
+        async def relay() -> AsyncIterator[bytes]:
+            try:
+                yield first
+                async for chunk in chunks:
+                    yield chunk
+            finally:  # also when the caller hangs up: the provider stops generating
+                await r.aclose()
+
+        return StreamingResponse(
+            relay(), media_type="text/event-stream", headers={"X-LLM-Provider": p.name}
+        )
+
+    def health(self) -> dict:
+        active = next((p.name for p in self.providers if p.healthy), None)
+        return {
+            "status": "ok" if active else "degraded",
+            "active_provider": active,
+            "providers": {p.name: p.report() for p in self.providers},
+        }

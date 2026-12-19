@@ -143,6 +143,29 @@ button.theme-toggle svg { width: 18px; height: 18px; }
   -webkit-backdrop-filter: blur(8px);
 }
 .bubble.bot.muted { color: var(--muted); }
+.sources {
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+  white-space: normal;
+}
+.sources summary { cursor: pointer; padding: 2px 0; }
+.sources summary:hover, .sources details[open] summary { color: var(--accent); }
+.sources summary:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+.sources .passage {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+}
 
 .composer {
   display: flex;

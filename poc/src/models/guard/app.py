@@ -81,7 +81,8 @@ async def check_sql(body: SqlRequest) -> SqlVerdict:
 async def health() -> dict:
     if len(state) < 2:
         raise HTTPException(503, "Models not loaded")
-    return {"status": "ok", "models": [settings.PIGUARD_MODEL_ID, settings.SQL_GUARD_MODEL_ID]}
+    return {"status": "ok", "models": [settings.PIGUARD_MODEL_ID, settings.SQL_GUARD_MODEL_ID],
+            "device": settings.GUARD_DEVICE}
 
 
 def run() -> None:

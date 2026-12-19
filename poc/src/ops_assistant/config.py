@@ -29,6 +29,10 @@ class Settings:
     ingestion_timeout_s: float = float(os.getenv("INGESTION_PROXY_TIMEOUT_S", "300"))
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "25"))
 
+    # Chat Service
+    chat_url: str = os.getenv("CHAT_URL", "http://127.0.0.1:8005")
+    chat_timeout_s: float = float(os.getenv("CHAT_PROXY_TIMEOUT_S", "180"))
+
     @property
     def db_conninfo(self) -> str:
         return (

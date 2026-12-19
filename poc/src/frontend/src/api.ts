@@ -4,6 +4,14 @@ export type User = {
   customer_id: string | null
 }
 
+export type ChatSource = {
+  number: number // as cited in the reply, e.g. [1]
+  title: string
+  section: string
+  pages: number[]
+  text: string // the passage the answer is based on
+}
+
 export type Audience = 'staff' | 'all'
 
 export type DocumentStatus = 'pending' | 'processing' | 'done' | 'failed' | 'superseded' | 'deleted'
@@ -111,6 +119,42 @@ function postFormWithProgress<T>(
   })
 }
 
+export type ChatReply = { reply: string; sources: ChatSource[] }
+
+type ChatEvent =
+  | { type: 'text'; text: string }
+  | ({ type: 'done' } & ChatReply)
+  | { type: 'error'; detail: string }
+
+/** Ask a question. onText gets each piece of the answer; the returned reply is the final one. */
+async function streamChat(message: string, onText: (piece: string) => void): Promise<ChatReply> {
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+  })
+  if (!res.ok || !res.body) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(errorMessage(body.detail, res.status))
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) throw new Error('The answer was cut off, please try again')
+    buffer += value
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? '' // the last line may not be complete yet
+    for (const line of lines) {
+      const event = JSON.parse(line) as ChatEvent
+      if (event.type === 'text') onText(event.text)
+      else if (event.type === 'done') return { reply: event.reply, sources: event.sources }
+      else throw new Error(event.detail)
+    }
+  }
+}
+
 export const api = {
   me: () => request<User>('/api/auth/me'),
   login: (username: string, password: string) =>
@@ -119,11 +163,7 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
-  chat: (message: string) =>
-    request<{ reply: string }>('/api/chat', {
-      method: 'POST',
-      body: JSON.stringify({ message }),
-    }),
+  chat: streamChat,
 
   // Admin only: document management (forwarded to the Ingestion Service)
   documents: {

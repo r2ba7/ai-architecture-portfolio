@@ -18,7 +18,11 @@ state: dict = {}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    state["model"] = SentenceTransformer(settings.EMBEDDING_MODEL_ID, device="cpu")
+    state["model"] = SentenceTransformer(
+        settings.EMBEDDING_MODEL_ID,
+        device=settings.EMBEDDING_DEVICE,
+        model_kwargs={"dtype": settings.torch_dtype(settings.EMBEDDING_DEVICE)},
+    )
     yield
     state.clear()
 
@@ -60,6 +64,7 @@ async def health() -> dict:
     return {
         "status": "ok",
         "model": settings.EMBEDDING_MODEL_ID,
+        "device": settings.EMBEDDING_DEVICE,
         "dim": model.get_sentence_embedding_dimension(),
         "max_seq_length": model.max_seq_length,
     }

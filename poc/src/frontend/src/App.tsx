@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from './api'
-import type { User } from './api'
+import type { ChatSource, User } from './api'
 import { DocumentsPanel } from './Documents'
 import './App.css'
 
@@ -88,7 +88,23 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
   )
 }
 
-type Message = { from: 'user' | 'bot'; text: string }
+type Message = { from: 'user' | 'bot'; text: string; sources?: ChatSource[] }
+
+function Sources({ sources }: { sources: ChatSource[] }) {
+  return (
+    <div className="sources">
+      {sources.map((s) => (
+        <details key={s.number}>
+          <summary>
+            [{s.number}] {[s.title, s.section.replaceAll(' > ', ' › ')].filter(Boolean).join(' › ')}
+            {s.pages.length > 0 && `, p. ${s.pages.join(', ')}`}
+          </summary>
+          <div className="passage">{s.text}</div>
+        </details>
+      ))}
+    </div>
+  )
+}
 
 function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [messages, setMessages] = useState<Message[]>([])
@@ -98,21 +114,24 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   const endRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
+    endRef.current?.scrollIntoView({ behavior: 'auto' })
   }, [messages])
 
   async function send(e: FormEvent) {
     e.preventDefault()
     const text = input.trim()
-    if (!text) return
+    if (!text || busy) return // one question at a time, or answers would mix
     setInput('')
-    setMessages((m) => [...m, { from: 'user', text }])
+    setMessages((m) => [...m, { from: 'user', text }, { from: 'bot', text: '' }])
     setBusy(true)
+    const updateAnswer = (change: (answer: Message) => Message) =>
+      setMessages((m) => [...m.slice(0, -1), change(m[m.length - 1])])
     try {
-      const { reply } = await api.chat(text)
-      setMessages((m) => [...m, { from: 'bot', text: reply }])
+      const { reply, sources } = await api.chat(text, (piece) =>
+        updateAnswer((a) => ({ ...a, text: a.text + piece })))
+      updateAnswer(() => ({ from: 'bot', text: reply, sources }))
     } catch (err) {
-      setMessages((m) => [...m, { from: 'bot', text: `Error: ${(err as Error).message}` }])
+      updateAnswer(() => ({ from: 'bot', text: `Error: ${(err as Error).message}` }))
     } finally {
       setBusy(false)
     }
@@ -138,9 +157,11 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
       <main>
         {messages.length === 0 && <div className="center muted">Ask a question to start.</div>}
         {messages.map((m, i) => (
-          <div key={i} className={`bubble ${m.from}`}>{m.text}</div>
+          <div key={i} className={`bubble ${m.from}`}>
+            {m.text || <span className="muted">…</span>}
+            {!!m.sources?.length && <Sources sources={m.sources} />}
+          </div>
         ))}
-        {busy && <div className="bubble bot muted">…</div>}
         <div ref={endRef} />
       </main>
       <form className="composer" onSubmit={send}>

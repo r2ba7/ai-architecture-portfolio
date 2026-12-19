@@ -1,6 +1,6 @@
 """The routing question: which part of the system should answer a user's message?
 
-Asked through the LLM Gateway's POST /v1/decisions, so the local model and the
+Asked through the Decision Gateway's POST /v1/decisions, so the local model and the
 OpenRouter fallback get exactly the same wording.
 
 The option names matter: the models read them, not only the descriptions. With the bare

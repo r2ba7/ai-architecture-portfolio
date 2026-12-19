@@ -1,8 +1,8 @@
 """Decision Service: OpenDecider-nano, a small model that answers typed questions.
 
 It generates no text: each question gets a probability per option in one forward pass.
-The request and response have the shape of OpenRouter's Decisions API, so the LLM Gateway
-can fall back to a hosted decision model without translating anything.
+The request and response have the shape of OpenRouter's Decisions API, so the Decision
+Gateway can fall back to a hosted decision model without translating anything.
 
 Run: uv run decision-svc   (port 8007)
 """

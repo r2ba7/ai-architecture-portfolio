@@ -41,7 +41,7 @@ class Classifier:
     """
 
     def __init__(self, model: torch.nn.Module, tokenizer, window: int, stride: int) -> None:
-        self.model = model.eval()
+        self.model = model.to(settings.GUARD_DEVICE).eval()
         self.tokenizer = tokenizer
         self.window = window
         self.stride = stride  # overlap between windows, in tokens
@@ -55,7 +55,8 @@ class Classifier:
         scores = []
         for i in range(0, batch["input_ids"].shape[0], 8):
             out = self.model(
-                input_ids=batch["input_ids"][i : i + 8], attention_mask=batch["attention_mask"][i : i + 8]
+                input_ids=batch["input_ids"][i : i + 8].to(settings.GUARD_DEVICE),
+                attention_mask=batch["attention_mask"][i : i + 8].to(settings.GUARD_DEVICE),
             )
             logits = out if isinstance(out, torch.Tensor) else out.logits
             scores.append(torch.softmax(logits.float(), dim=-1)[:, 1])
@@ -67,7 +68,7 @@ def load_input_guard() -> Classifier:
     repo, revision = settings.PIGUARD_MODEL_ID, settings.PIGUARD_REVISION
     config = PIGuardConfig.from_pretrained(repo, revision=revision)
     model, info = PIGuardModel.from_pretrained(
-        repo, revision=revision, config=config, dtype=torch.float32, output_loading_info=True
+        repo, revision=revision, config=config, dtype=settings.torch_dtype(settings.GUARD_DEVICE), output_loading_info=True
     )
     # A silently re-initialized layer would turn the guard into a coin toss.
     if missing := [k for k in info["missing_keys"] if not k.startswith("pooler.")]:
@@ -80,6 +81,6 @@ def load_input_guard() -> Classifier:
 def load_sql_guard() -> Classifier:
     """Labels: 0 = SAFE, 1 = MALICIOUS. Trained on queries of up to 128 tokens."""
     repo, revision = settings.SQL_GUARD_MODEL_ID, settings.SQL_GUARD_REVISION
-    model = AutoModelForSequenceClassification.from_pretrained(repo, revision=revision, dtype=torch.float32)
+    model = AutoModelForSequenceClassification.from_pretrained(repo, revision=revision, dtype=settings.torch_dtype(settings.GUARD_DEVICE))
     tokenizer = AutoTokenizer.from_pretrained(repo, revision=revision)
     return Classifier(model, tokenizer, window=128, stride=32)
