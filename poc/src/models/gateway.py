@@ -94,11 +94,13 @@ class Gateway:
                 r.raise_for_status()
                 return JSONResponse(r.json(), headers={"X-LLM-Provider": p.name})
             except (httpx.HTTPError, ValueError) as e:
-                rejected = isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 400
+                # A tool call that was cut off at max_tokens is a 500 in llama.cpp.
+                rejected = isinstance(e, httpx.HTTPStatusError) and (
+                    e.response.status_code == 400 or "Failed to parse tool call" in e.response.text)
                 detail = e.response.text[:200] if isinstance(e, httpx.HTTPStatusError) else str(e)
                 errors[p.name] = f"{type(e).__name__}: {detail}"
                 log.warning("Provider %s failed: %s", p.name, errors[p.name])
-                # A 400 means this request was bad, not that the local model is down.
+                # This request was bad, not that the local model is down.
                 if p.health_url and not rejected:
                     p.set_health(False, "call failed")
         raise HTTPException(503, {"message": "No provider could answer", "errors": errors})

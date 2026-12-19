@@ -1,0 +1,194 @@
+"""Finds mistakes that PostgreSQL runs without complaint, but that give wrong numbers.
+
+Totals: joining orders with order_details repeats every order once per line, so COUNT(o.order_id)
+and SUM(o.freight) come out far too high. The foreign keys tell which side of a join is repeated.
+
+Discounts: unit_price * quantity of an order line is not what the customer paid.
+
+Filters: leaving out discontinued products also leaves out what they sold in the past.
+
+Names: a small model sometimes miscopies one ("Davalio" for "Davolio") and then finds nothing.
+
+Dates: order_date <= DATE '2023-10-28' means midnight, so it misses everything later that day.
+"""
+
+import difflib
+import re
+from collections.abc import Iterable
+
+import sqlglot
+from sqlglot import exp
+
+from .database import Table
+from .guardrails import DIALECT, SqlRejected, visible_ctes
+
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+BEFORE_DISCOUNT = {"gross", "list", "before", "undiscounted", "full"}  # in the column alias
+ABOUT_CATALOG = re.compile(r"discontinu|active|current|still|no longer|available|in stock", re.IGNORECASE)
+LINE_WORDS = {"line", "lines", "item", "items"}
+
+
+def check_discount(query: str) -> None:
+    """Raise SqlRejected if an amount of order lines leaves out the discount."""
+    for select in sqlglot.parse_one(query, read=DIALECT).find_all(exp.Select):
+        if not any(t.name.lower() == "order_details" for t in select.find_all(exp.Table)
+                   if t.parent_select is select):
+            continue
+        for product in select.find_all(exp.Mul):
+            if product.parent_select is not select or isinstance(product.parent, exp.Mul | exp.Paren):
+                continue  # only the outermost one holds the whole formula
+            names = {c.name.lower() for c in product.find_all(exp.Column)}
+            alias = product.find_ancestor(exp.Alias)
+            words = set(alias.alias.lower().split("_")) if alias else set()
+            if ({"unit_price", "quantity"} <= names and "discount" not in names
+                    and not words & BEFORE_DISCOUNT):
+                raise SqlRejected(
+                    "The amount leaves out the discount. Use unit_price * quantity * (1 - discount). Only "
+                    "if the question asks for amounts before discount, name the column gross_amount.")
+
+
+def check_filters(query: str, question: str) -> None:
+    """Raise SqlRejected if sales are limited to active products and nobody asked for that."""
+    tree = sqlglot.parse_one(query, read=DIALECT)
+    sales = any(t.name.lower() == "order_details" for t in tree.find_all(exp.Table))
+    filtered = any(c.name.lower() == "discontinued" for where in tree.find_all(exp.Where, exp.Join)
+                   for c in where.find_all(exp.Column))
+    if sales and filtered and not ABOUT_CATALOG.search(question):
+        raise SqlRejected("The question doesn't ask to leave out discontinued products, and their past "
+                          "sales count too. Remove that filter.")
+
+
+def name_hint(query: str, question: str) -> str:
+    """Point out a text value that is almost, but not exactly, a word of the question."""
+    words = set(re.findall(r"[^\W\d_]{4,}", question))
+    asked = question.lower()
+    for value in sqlglot.parse_one(query, read=DIALECT).find_all(exp.Literal):
+        for word in re.findall(r"[^\W\d_]{4,}", value.name) if value.is_string else []:
+            if word.lower() in asked or any(w.lower() in word.lower() for w in words):
+                continue
+            close = difflib.get_close_matches(word, words, n=1, cutoff=0.8)
+            if close:
+                return f"\nNote: the query says '{word}', but the question says '{close[0]}'. Check the spelling."
+    return ""
+
+
+def check_dates(query: str, catalog: dict[str, Table]) -> None:
+    """Raise SqlRejected if a timestamp is compared up to, or equal to, a bare date."""
+    tree = sqlglot.parse_one(query, read=DIALECT)
+    used = {t.name.lower() for t in tree.find_all(exp.Table)} & set(catalog)
+    timestamps = {c.name for t in used for c in catalog[t].columns if c.type.startswith("timestamp")}
+    for node in tree.find_all(exp.LTE, exp.GTE, exp.EQ, exp.Between):
+        column, limit = node.this, node.args.get("high") or node.args.get("expression")
+        if isinstance(node, exp.GTE):  # only DATE '...' >= column
+            column, limit = limit, column
+        if isinstance(column, exp.Column) and column.name.lower() in timestamps and _is_day(limit):
+            raise SqlRejected(
+                f"{column.name} has a time, and a bare date means midnight: "
+                f"{node.sql(dialect=DIALECT)} misses the rest of that day. Use {column.name} >= the "
+                f"first day AND {column.name} < the day after the last one.")
+
+
+def _is_day(value: exp.Expression | None) -> bool:
+    while isinstance(value, exp.Cast | exp.Paren):
+        value = value.this
+    return isinstance(value, exp.Literal) and value.is_string and bool(DAY.fullmatch(value.this))
+
+
+def check_totals(query: str, catalog: dict[str, Table]) -> None:
+    """Raise SqlRejected if a COUNT, SUM or AVG is inflated. The query must be validated."""
+    for select in sqlglot.parse_one(query, read=DIALECT).find_all(exp.Select):
+        tables = {t.alias_or_name.lower(): t.name.lower() for t in select.find_all(exp.Table)
+                  if t.parent_select is select and t.name.lower() in catalog
+                  and t.name.lower() not in visible_ctes(t)}
+        repeated = _repeated(tables, list(_links(select, tables, catalog)))
+        if repeated:
+            for total in select.find_all(exp.Count, exp.Sum, exp.Avg):
+                if total.parent_select is select and not isinstance(total.parent, exp.Window):
+                    _check_total(total, tables, repeated, catalog)
+
+
+def _links(
+    select: exp.Select, tables: dict[str, str], catalog: dict[str, Table]
+) -> Iterable[tuple[str, str]]:
+    """(child, parent) aliases joined over a foreign key, e.g. (od, o)."""
+    pairs: list[tuple[str, str, str, str]] = []
+    for equal in select.find_all(exp.EQ):
+        left, right = equal.this, equal.expression
+        if (equal.parent_select is select and isinstance(left, exp.Column)
+                and isinstance(right, exp.Column)):
+            a, b = _owner(left, tables, catalog), _owner(right, tables, catalog)
+            if a and b and a != b:
+                pairs.append((a, left.name.lower(), b, right.name.lower()))
+    for join in select.args.get("joins") or []:
+        for column in join.args.get("using") or []:
+            name = column.name.lower()
+            owners = [a for a, t in tables.items() if name in catalog[t].column_names]
+            pairs += [(a, name, b, name) for a in owners for b in owners if a < b]
+    for a, a_column, b, b_column in pairs:
+        if _references(catalog[tables[a]], a_column) == f"{tables[b]}.{b_column}":
+            yield a, b
+        elif _references(catalog[tables[b]], b_column) == f"{tables[a]}.{a_column}":
+            yield b, a
+
+
+def _references(table: Table, column: str) -> str | None:
+    return next((c.references for c in table.columns if c.name == column), None)
+
+
+def _repeated(tables: dict[str, str], links: list[tuple[str, str]]) -> set[str]:
+    """Aliases whose rows appear more than once: somewhere on the way from them to the other
+    tables, the join goes from a parent to its many children."""
+
+    def repeats(start: str) -> bool:
+        seen, todo = {start}, [start]
+        while todo:
+            here = todo.pop()
+            for child, parent in links:
+                if parent == here and child not in seen:
+                    return True
+                if child == here and parent not in seen:
+                    seen.add(parent)
+                    todo.append(parent)
+        return False
+
+    return {a for a in tables if repeats(a)}
+
+
+def _owner(column: exp.Column, tables: dict[str, str], catalog: dict[str, Table]) -> str | None:
+    """The alias a column belongs to, if that is clear."""
+    if column.table:
+        return column.table.lower() if column.table.lower() in tables else None
+    owners = [a for a, t in tables.items() if column.name.lower() in catalog[t].column_names]
+    return owners[0] if len(owners) == 1 else None
+
+
+def _check_total(
+    total: exp.Expression, tables: dict[str, str], repeated: set[str], catalog: dict[str, Table]
+) -> None:
+    if isinstance(total.this, exp.Distinct):
+        return
+    written = total.sql(dialect=DIALECT)
+    many = ", ".join(sorted(tables[a] for a in tables if a not in repeated)) or "the other table"
+    owners = {_owner(c, tables, catalog) for c in total.find_all(exp.Column)}
+    if owners and owners <= repeated:
+        one = ", ".join(sorted(tables[a] for a in owners if a))
+        raise SqlRejected(
+            f"{written} is too high: the join with {many} repeats each row of {one}. To count, use "
+            f"COUNT(DISTINCT key). To add up or average, run a separate query on {one} without {many}.")
+    # COUNT(*) AS total_orders or AVG(line amount) AS avg_order_value: right sum, wrong name.
+    if isinstance(total, exp.Sum) or not isinstance(total.parent, exp.Alias):
+        return
+    words = set(total.parent.alias.lower().split("_"))
+    meant = next((tables[a] for a in sorted(repeated) if words & _words(tables[a])), None)
+    others = LINE_WORDS.union(*(_words(tables[a]) for a in tables if a not in repeated))
+    if meant and not words & (others - _words(meant)):
+        fix = ("use COUNT(DISTINCT key)" if isinstance(total, exp.Count)
+               else f"add up per row of {meant} in a subquery first, then take the AVG")
+        raise SqlRejected(
+            f"{written} AS {total.parent.alias} works on rows of {many}, not on {meant}: {fix}.")
+
+
+def _words(table: str) -> set[str]:
+    """orders -> {orders, order}"""
+    words = set(table.split("_"))
+    return words | {"category" if w == "categories" else w.removesuffix("s") for w in words}

@@ -230,31 +230,78 @@ Dense search covers the chunks; keyword search covers every level, so words in a
 - A section that is a single unsplit chunk has the same text as that chunk, so it isn't added twice.
 - The document node holds only the title: a whole document is never returned as one match.
 
-### 4.8 Chat over the documents
+### 4.8 Chat
 
 The **Chat Service** (LangGraph, `src/chat/`) runs these steps. The Backend forwards each message with the role from the verified login token.
 
 1. **Guard**: PIGuard checks the message for prompt injection. If the guard is down, nothing passes.
-2. **Router**: the decision model picks `documents`, `orders` or `other`. `orders` answers "not available yet"; `other` gets a polite refusal. If the decision model is less than 66% sure, the LLM picks the route instead; if the LLM is down, the decision model's choice stands. On 33 questions not used while building it, this raised correct routes from 25 to 31.
-3. **Search**: dense and BM25 in parallel (20 each), filtered by the user's audience inside the vector DB, fused with RRF.
-4. **Rerank**: the cross-encoder scores the best 10. Between a section and a chunk inside it, the higher score wins. A winning chunk also brings its previous and next siblings. At most 4 sources and 3,000 tokens go to the LLM; sections over 1,500 tokens compete only through their parts.
-5. **Answer**: the LLM answers from the sources only, citing them as `[1]`. Citations of sources that don't exist are removed. If the sources don't hold the answer, the user is told so.
+2. **Router**: the decision model picks `documents`, `orders` or `other`. `orders` goes to the SQL agent (4.9); `other` gets a polite refusal. If the decision model is less than 66% sure, the LLM picks the route instead; if the LLM is down, the decision model's choice stands.
+3. **Document agent** (below) answers questions about documents.
 
-The answer is **streamed** to the page while it is written (LLM Gateway → Chat Service → Backend → browser), with the first words after about 0.5–1 s. At the end, the checked answer and its sources replace the streamed text. Each source is a hint that expands to the passage it came from. A provider can only be replaced by its fallback before the first word is out.
+The order of the agent's steps and its limits are fixed in code; the LLM fills in each step as JSON.
 
-`scripts/test_chat.py` measures this on 22 questions with known answers, 4 that no document answers, and 3 where a customer asks about staff documents:
+```
+retrieve -> verify sources --(they answer it)--> write answer -> verify answer -> user
+               ^      | (weak)                        ^               |
+               +-- rewrite (at most 2x)               +-- correct (1x)+
+```
+
+- **Retrieve**: dense and BM25 in parallel (20 each), filtered by the user's audience inside the vector DB, fused with RRF. The cross-encoder scores the best 10. Between a section and a chunk inside it, the higher score wins, and a winning chunk brings its neighbours. At most 4 sources and 3,000 tokens.
+- **Verify sources**: for each thing the user wants to know, is there a sentence that says it? Only useful sources stay.
+- **Rewrite**: the agent sees the list of documents and sections, opens sections and searches with better questions. A rewritten question is used only if it still means the same, or is one part of the question.
+- **Write answer**: quotes, calculations (such as weeks to days) and the answer. Code repeats the calculations and checks that every quote and number is real.
+- **Verify answer**: a separate call checks each statement against the sources. An answer that can't be confirmed is not shown.
+
+The page shows each step in a progress bar. The answer appears once it is verified, and each source expands to its passage.
+
+`scripts/test_chat.py` measures this on questions with known answers:
 
 | Measure | Result |
 |---|---|
-| Passage with the answer among the sources | 22/22 (first: 20) |
-| Right facts in the reply | 21/22 (1 blocked by the guard) |
-| Unanswerable questions refused | 4/4 |
+| Passage with the answer among the sources | 28/28 |
+| Right facts in the reply | 27/28 (1 blocked by the guard, a false alarm) |
+| Questions no document answers, refused | 5/5 |
+| Questions that are nearly answered, nothing made up | 3/3 |
 | Staff documents hidden from customers | 3/3 |
-| Median time | guard 120 ms, route 78 ms, retrieval 139 ms, answer 630 ms |
+| Total time | median 8.5 s, max 24.7 s |
 
-Not built yet: follow-up questions (memory), query rewriting for questions with several parts.
+Known weak spot: an answer can draw too much from a related rule. Asked whether alcohol is allowed at company events, it said yes, because drinks are reimbursable.
 
-### 4.9 Running it
+### 4.9 SQL agent
+
+The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from the Northwind database.
+
+1. **Plan**: sees only the names and purpose of the tables. It splits a broad question into at most 5 small ones and picks candidate tables for each. This holds for 100 tables too, because no schema is in the prompt yet.
+2. **Scope** (customers only): does the question need other customers' data? The decision model answers, and the LLM if that is less than 66% sure. If so, it is refused before any SQL is written.
+3. **Schema**: code fetches purpose, columns, types and keys of the candidates. The agent starts with a fresh context that holds only these. A query on a table whose schema it hasn't seen is not run. `need_table` gets another table, once.
+4. **Query**: it writes SQL, reads errors and tries again.
+5. **Review**: a second LLM call with a fresh context checks every query, result and the draft. If the agent gets stuck, the validator finishes the work, and that answer is reviewed too. A rejected answer is not shown.
+6. **Join**: code puts the answers of the parts together.
+
+- **Who sees what:** staff see every customer's data in 13 tables; a customer sees only their own rows in 6 tables. The identity comes from the login token, never from the message.
+- **Read-only, in four layers:** a parsed allowlist (one SELECT, known tables, columns and functions), the SQL guard model, a database role that can only read, and row-level security with an identity the role can't change.
+- **No invented numbers:** numbers and dates in an answer must come from a query result.
+- **Silent mistakes are caught in code:** counts and sums inflated by a join, revenue without the discount, date limits that cut off the last day, filters nobody asked for, and misspelled names.
+- **Staff see all the work** as an expandable hint: every query with its result or error, and the validator's verdict. Customers don't.
+- One question runs at a time, because Qwen's context is shared.
+
+`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (370 checks), and 63 real questions with `live`. `scripts/test_scope.py` measures the scope check on 58 questions: decision model alone 53, LLM alone 56, both together 58. The wording was chosen on these questions, so expect a little less on new ones.
+
+| Real questions | Result |
+|---|---|
+| Right | 61/63; the causes of both misses were fixed afterwards, and 4 questions, including both missed ones, were then right 12 times out of 12 |
+| Other customers' data in anything the agent returned | none |
+| Time per question | median 21.1 s, mean 32.5 s, max 240 s |
+
+Qwen's reasoning stays on: without it, 37 of the first 52 questions were right.
+
+### 4.10 Conversations and ratings
+
+The Backend saves every finished turn, including refused, blocked and failed ones, in the PostgreSQL schema `memory`: `conversations` (owner, times, rating) and `conversation_history` (message, answer and metadata such as route, outcome, sources, queries, timings and tokens). Row-level security limits every read and write to the signed-in user; someone else's conversation looks like one that doesn't exist. After 3 questions the page asks for a rating (good, neutral, bad), which can be changed. Previous conversations can be reopened and continued. If saving fails, the user still gets the answer.
+
+Not built yet: using earlier turns to answer follow-up questions.
+
+### 4.11 Running it
 
 | Service | Command (from `poc/`) | Port |
 |---|---|---|
@@ -266,14 +313,19 @@ Not built yet: follow-up questions (memory), query rewriting for questions with 
 | Guard Service | `uv run guard-svc` | 8006 |
 | Decision Service | `uv run decision-svc` | 8007 |
 | Decision Gateway | `uv run decision-gateway-svc` | 8009 |
+| SQL Agent Service | `uv run sql-agent-svc` | 8008 |
 | Chat Service | `uv run chat-svc` | 8005 |
 | Ingestion Service | `uv run ingestion-svc` | 8004 |
 | Backend | `uv run poc` | 8000 |
 
 `uv run python scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks Jev on OpenRouter).
 
+The measurement scripts print a progress bar and keep the latest status in `storage/progress.txt`.
+
 One-time setup:
 
 - `uv run python scripts/setup_documents_db.py`: creates the registry tables.
+- `uv run python scripts/setup_memory_db.py`: creates the conversation tables. `scripts/test_conversations.py` tests them (no models needed).
+- `uv run python scripts/setup_sql_agent_role.py`: creates the SQL agent's read-only database role. Run it again after `setup_db.py`.
 - `uv run python scripts/seed_documents.py`: ingests the four PDFs through the same API. Stripe Shop Terms → `all`; the others → `staff`.
 - `uv run python scripts/verify_ingestion.py`: checks the result. Embedded texts fit in 512 tokens, every searchable node is stored with the right vectors, every `chunk_id` resolves in storage, each section is found by its own title in the keyword top 10, and the text re-scan finds nothing. Then it lists the PDF lines the coverage check didn't find (`--no-coverage` skips this).

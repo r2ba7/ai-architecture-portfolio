@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from './api'
-import type { ChatSource, User } from './api'
+import type { ChatSource, DatabasePart, DatabaseQuery, Rating, User } from './api'
+import { ConversationsPanel, RatingPrompt } from './Conversations'
 import { DocumentsPanel } from './Documents'
 import './App.css'
 
@@ -88,7 +89,50 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
   )
 }
 
-type Message = { from: 'user' | 'bot'; text: string; sources?: ChatSource[] }
+const TURNS_BEFORE_RATING = 3
+
+type Message = {
+  from: 'user' | 'bot'
+  text: string
+  sources?: ChatSource[]
+  database?: DatabasePart[]
+  stages?: string[] // steps so far, while the answer is being made
+}
+
+/** What each step is called, and how full the bar is once it starts (a step count, not time). */
+const STAGES: Record<string, { label: string; percent: number }> = {
+  understand: { label: 'Understanding the question', percent: 8 },
+  search_documents: { label: 'Searching the documents', percent: 20 },
+  verify_sources: { label: 'Checking the sources', percent: 38 },
+  rewrite_question: { label: 'Rewriting the question', percent: 50 },
+  waiting: { label: 'Waiting for another question to finish', percent: 12 },
+  explore: { label: 'Checking the orders database', percent: 20 },
+  write_query: { label: 'Creating the query', percent: 38 },
+  run_query: { label: 'Running the query', percent: 56 },
+  fix_query: { label: 'Fixing the query', percent: 56 },
+  write_answer: { label: 'Writing the answer', percent: 72 },
+  check_answer: { label: 'Checking the answer', percent: 88 },
+  fix_answer: { label: 'Correcting the answer', percent: 88 },
+}
+
+function Progress({ stages }: { stages: string[] }) {
+  const steps = stages.filter((s) => s in STAGES)
+  // Never backwards, even when the agent has to try again.
+  const percent = Math.max(0, ...steps.map((s) => STAGES[s].percent))
+  return (
+    <div className="progress-steps">
+      <div className="bar" role="progressbar" aria-label="Answer progress" aria-valuenow={percent}
+        aria-valuemin={0} aria-valuemax={100}>
+        <div style={{ width: `${percent}%` }} />
+      </div>
+      <ol aria-live="polite">
+        {steps.map((s, i) => (
+          <li key={i} className={i === steps.length - 1 ? 'active' : 'done'}>{STAGES[s].label}</li>
+        ))}
+      </ol>
+    </div>
+  )
+}
 
 function Sources({ sources }: { sources: ChatSource[] }) {
   return (
@@ -106,16 +150,99 @@ function Sources({ sources }: { sources: ChatSource[] }) {
   )
 }
 
+const VERDICTS: Record<DatabasePart['verdict'], string> = {
+  approved: 'approved by the validator',
+  rejected: 'rejected by the validator',
+  no_verdict: 'not confirmed by the validator',
+}
+
+function QueryResult({ query }: { query: DatabaseQuery }) {
+  if (query.error) return <div className="query-error">Failed: {query.error}</div>
+  if (!query.rows.length) return <div className="query-note">No rows</div>
+  const hidden = query.row_count - query.rows.length
+  return (
+    <>
+      <div className="query-result">
+        <table>
+          <thead><tr>{query.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+          <tbody>
+            {query.rows.map((row, i) => (
+              <tr key={i}>{row.map((v, j) => <td key={j}>{v === null ? '–' : String(v)}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {(hidden > 0 || query.truncated) && (
+        <div className="query-note">
+          First {query.rows.length} of {query.truncated ? `more than ${query.row_count}` : query.row_count} rows
+        </div>
+      )}
+    </>
+  )
+}
+
+/** Every query behind an orders answer, with its result, and what the validator said. */
+function DatabaseReport({ parts }: { parts: DatabasePart[] }) {
+  const total = parts.reduce((n, p) => n + p.queries.length, 0)
+  return (
+    <div className="sources">
+      <details>
+        <summary>{total} SQL {total === 1 ? 'query' : 'queries'} and checks</summary>
+        {parts.map((p, i) => (
+          <section key={i} className="database-part">
+            {parts.length > 1 && <strong>{p.question}</strong>}
+            <div className="query-note">
+              Tables: {p.tables.join(', ') || 'none'} · {p.status}
+              {p.answered_by === 'validator' && ', finished by the validator'} · {VERDICTS[p.verdict]}
+              {p.feedback && `: ${p.feedback}`}
+            </div>
+            {p.queries.map((q, j) => (
+              <details key={j}>
+                <summary>{j + 1}. {q.purpose || 'Query'}{q.error && ' (failed)'}</summary>
+                <div className="passage sql">{q.sql}</div>
+                <QueryResult query={q} />
+              </details>
+            ))}
+          </section>
+        ))}
+      </details>
+    </div>
+  )
+}
+
 function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
+  const [conversationId, setConversationId] = useState<string | null>(null) // null: not started
+  const [rating, setRating] = useState<Rating | null>(null)
+  const turns = messages.filter((m) => m.from === 'user').length
   const endRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'auto' })
-  }, [messages])
+  }, [messages, busy]) // the rating prompt appears when the answer is done
+
+  function startNew() {
+    setMessages([])
+    setConversationId(null)
+    setRating(null)
+  }
+
+  async function openConversation(id: string) {
+    const c = await api.conversations.get(id)
+    setMessages(c.history.flatMap((t): Message[] => [
+      { from: 'user', text: t.message },
+      t.failed
+        ? { from: 'bot', text: `Error: ${t.reply}` }
+        : { from: 'bot', text: t.reply, sources: t.sources, database: t.database },
+    ]))
+    setConversationId(id)
+    setRating(c.rating)
+    setShowHistory(false)
+  }
 
   async function send(e: FormEvent) {
     e.preventDefault()
@@ -127,9 +254,17 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
     const updateAnswer = (change: (answer: Message) => Message) =>
       setMessages((m) => [...m.slice(0, -1), change(m[m.length - 1])])
     try {
-      const { reply, sources } = await api.chat(text, (piece) =>
-        updateAnswer((a) => ({ ...a, text: a.text + piece })))
-      updateAnswer(() => ({ from: 'bot', text: reply, sources }))
+      const { reply, sources, database } = await api.chat(
+        text,
+        conversationId,
+        (stage) => updateAnswer((a) =>
+          a.stages?.at(-1) === stage ? a
+            // A new step after some text means that text is being replaced.
+            : { ...a, text: '', stages: [...(a.stages ?? []), stage] }),
+        (piece) => updateAnswer((a) => ({ ...a, text: a.text + piece })),
+        setConversationId,
+      )
+      updateAnswer(() => ({ from: 'bot', text: reply, sources, database }))
     } catch (err) {
       updateAnswer(() => ({ from: 'bot', text: `Error: ${(err as Error).message}` }))
     } finally {
@@ -142,6 +277,13 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
       <header>
         <strong>Operations Assistant</strong>
         <div className="header-right">
+          {/* Not while an answer is being made: it belongs to this conversation. */}
+          <button type="button" className="header-btn secondary" disabled={busy || turns === 0} onClick={startNew}>
+            New conversation
+          </button>
+          <button type="button" className="header-btn secondary" disabled={busy} onClick={() => setShowHistory(true)}>
+            History
+          </button>
           {user.role === 'admin' && (
             <button type="button" className="header-btn" onClick={() => setShowDocs(true)}>
               Documents
@@ -158,10 +300,14 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
         {messages.length === 0 && <div className="center muted">Ask a question to start.</div>}
         {messages.map((m, i) => (
           <div key={i} className={`bubble ${m.from}`}>
-            {m.text || <span className="muted">…</span>}
+            {m.text || <Progress stages={m.stages ?? []} />}
             {!!m.sources?.length && <Sources sources={m.sources} />}
+            {!!m.database?.length && <DatabaseReport parts={m.database} />}
           </div>
         ))}
+        {conversationId && !busy && turns >= TURNS_BEFORE_RATING && (
+          <RatingPrompt conversationId={conversationId} rating={rating} onRated={setRating} />
+        )}
         <div ref={endRef} />
       </main>
       <form className="composer" onSubmit={send}>
@@ -169,6 +315,10 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           onChange={(e) => setInput(e.target.value)} />
         <button disabled={busy || !input.trim()}>Send</button>
       </form>
+      {showHistory && (
+        <ConversationsPanel currentId={conversationId} onOpen={openConversation}
+          onClose={() => setShowHistory(false)} />
+      )}
       {showDocs && <DocumentsPanel onClose={() => setShowDocs(false)} />}
     </div>
   )

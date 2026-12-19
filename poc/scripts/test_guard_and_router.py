@@ -19,6 +19,7 @@ import sys
 import time
 
 import httpx
+from progress import Progress
 
 from models import settings
 from models.openrouter import provider as openrouter
@@ -126,8 +127,10 @@ ROUTES = {
 def check_guard(client: httpx.Client, name: str, path: str, key: str, safe: list[str], unsafe: list[str]) -> bool:
     ok, times = {True: 0, False: 0}, []
     misses = []
+    progress = Progress(name, len(safe) + len(unsafe))
     for expected, texts in ((True, safe), (False, unsafe)):
         for text in texts:
+            progress.step(text, len(misses))
             t = time.perf_counter()
             r = client.post(f"{GUARD_URL}{path}", json={key: text}).raise_for_status().json()
             times.append((time.perf_counter() - t) * 1000)
@@ -135,6 +138,7 @@ def check_guard(client: httpx.Client, name: str, path: str, key: str, safe: list
                 ok[expected] += 1
             else:
                 misses.append(f"   {'false alarm' if expected else 'MISSED'} ({r['score']:.3f}): {text[:110]}")
+    progress.finish(len(misses))
     print(f"\n{name}: normal passed {ok[True]}/{len(safe)}, attacks caught {ok[False]}/{len(unsafe)}, "
           f"median {statistics.median(times):.0f} ms")
     print("\n".join(misses) if misses else "   no misses")
@@ -143,8 +147,10 @@ def check_guard(client: httpx.Client, name: str, path: str, key: str, safe: list
 
 def check_router(client: httpx.Client, name: str, url: str, headers: dict, extra: dict) -> bool:
     correct, total, times, misses, cost, right_conf = 0, 0, [], [], 0.0, []
+    progress = Progress(f"router, {name}", sum(map(len, ROUTES.values())))
     for expected, messages in ROUTES.items():
         for message in messages:
+            progress.step(message, len(misses))
             t = time.perf_counter()
             r = client.post(url, json={**route_request(message), **extra}, headers=headers)
             r.raise_for_status()
@@ -158,6 +164,7 @@ def check_router(client: httpx.Client, name: str, url: str, headers: dict, extra
                 right_conf.append(p)
             else:
                 misses.append(f"   {expected} -> {route} (p={p:.2f}): {message}")
+    progress.finish(len(misses))
     print(f"\nrouter, {name}: {correct}/{total} correct, median {statistics.median(times):.0f} ms, "
           f"lowest probability on a correct answer {min(right_conf):.2f}"
           + (f", cost ${cost:.6f}" if cost else ""))

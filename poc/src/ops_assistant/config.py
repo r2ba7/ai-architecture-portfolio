@@ -31,7 +31,7 @@ class Settings:
 
     # Chat Service
     chat_url: str = os.getenv("CHAT_URL", "http://127.0.0.1:8005")
-    chat_timeout_s: float = float(os.getenv("CHAT_PROXY_TIMEOUT_S", "180"))
+    chat_timeout_s: float = float(os.getenv("CHAT_PROXY_TIMEOUT_S", "300"))
 
     @property
     def db_conninfo(self) -> str:

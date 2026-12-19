@@ -143,6 +143,29 @@ button.theme-toggle svg { width: 18px; height: 18px; }
   -webkit-backdrop-filter: blur(8px);
 }
 .bubble.bot.muted { color: var(--muted); }
+.progress-steps { min-width: 260px; font-size: 14px; white-space: normal; }
+.progress-steps .bar {
+  height: 4px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.progress-steps .bar > div {
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--btn-from), var(--accent));
+  transition: width 0.5s ease;
+}
+.progress-steps ol { margin: 10px 0 0; padding: 0; list-style: none; }
+.progress-steps li { padding: 2px 0; color: var(--muted); }
+.progress-steps li::before { content: '✓'; display: inline-block; width: 20px; color: var(--accent); }
+.progress-steps li.active { color: var(--text); }
+.progress-steps li.active::before { content: '●'; animation: step-pulse 1.2s ease-in-out infinite; }
+@keyframes step-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .progress-steps li.active::before { animation: none; }
+  .progress-steps .bar > div { transition: none; }
+}
 .sources {
   margin: 10px 0 0;
   padding: 8px 0 0;
@@ -152,7 +175,7 @@ button.theme-toggle svg { width: 18px; height: 18px; }
   white-space: normal;
 }
 .sources summary { cursor: pointer; padding: 2px 0; }
-.sources summary:hover, .sources details[open] summary { color: var(--accent); }
+.sources summary:hover, .sources details[open] > summary { color: var(--accent); }
 .sources summary:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
 .sources .passage {
   margin: 4px 0 8px;
@@ -166,6 +189,21 @@ button.theme-toggle svg { width: 18px; height: 18px; }
   border-radius: 8px;
   color: var(--text);
 }
+
+.sources .sql { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.database-part { margin: 6px 0 10px 12px; }
+.database-part > strong { color: var(--text); }
+.query-note { padding: 2px 0; overflow-wrap: anywhere; }
+.query-error { margin: 0 0 8px; color: var(--text); overflow-wrap: anywhere; }
+.query-result { margin: 0 0 4px; max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.query-result table { border-collapse: collapse; font-size: 12px; color: var(--text); }
+.query-result th, .query-result td {
+  padding: 4px 10px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.query-result th { color: var(--muted); font-weight: 600; }
 
 .composer {
   display: flex;
@@ -350,3 +388,51 @@ textarea { resize: vertical; line-height: 1.5; }
   * { transition: none !important; }
   .progress.indeterminate > span { animation-duration: 3s; }
 }
+
+/* ---------- Conversations and ratings ---------- */
+.rating {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+button.rate {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  background: none;
+  border: 1px solid transparent;
+  color: var(--muted);
+  box-shadow: none;
+}
+button.rate:hover:not(:disabled) { color: var(--accent); border-color: var(--border); filter: none; }
+button.rate.chosen { color: var(--accent); border-color: var(--accent); }
+button.rate:focus-visible { box-shadow: var(--focus-ring); }
+button.rate svg, .conversation svg { width: 16px; height: 16px; }
+
+.modal.conversations { width: min(560px, 100%); gap: 8px; }
+button.conversation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  padding: 10px 14px;
+  text-align: left;
+  font-weight: 400;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+button.conversation:hover:not(:disabled), button.conversation.current { border-color: var(--accent); filter: none; }
+button.conversation:focus-visible { box-shadow: var(--focus-ring); }
+.conversation-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversation > .small { grid-column: 1; }
+.conversation svg { grid-area: 1 / 2 / span 2; color: var(--accent); }

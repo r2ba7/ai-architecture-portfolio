@@ -42,6 +42,7 @@ decision-svc = "models.decision.app:run"
 gateway-svc = "models.llm_gateway.app:run"
 decision-gateway-svc = "models.decision_gateway.app:run"
 chat-svc = "chat.app:run"
+sql-agent-svc = "sql_agent.app:run"
 ingestion-svc = "ingestion.app:run"
 vectordb-svc = "vectordb.serve:run"
 
@@ -50,7 +51,7 @@ requires = ["uv_build>=0.13.15,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["ops_assistant", "models", "ingestion", "vectordb", "chat"]
+module-name = ["ops_assistant", "models", "ingestion", "vectordb", "chat", "sql_agent"]
 
 # torch from PyTorch's CUDA 13.2 wheels (GPU for the decision model; other services stay on CPU)
 [[tool.uv.index]]

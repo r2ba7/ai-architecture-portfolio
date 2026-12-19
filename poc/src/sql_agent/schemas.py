@@ -1,0 +1,118 @@
+"""Request and response models of the SQL agent."""
+
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, Field, model_validator
+
+from .tables import CUSTOMER_ROLE
+
+Role = Literal["admin", "employee", "customer"]
+
+# answered: based on an executed query   refused: write request or someone else's data
+# unanswerable: not in the data          failed: the agent could not get to an answer
+Status = Literal["answered", "refused", "unanswerable", "failed"]
+
+
+Node = Literal["planner", "agent", "validator"]
+Verdict = Literal["approved", "rejected", "no_verdict"]
+
+# What the agent is doing right now, reported while it works.
+Stage = Literal[
+    "waiting", "explore", "write_query", "run_query", "fix_query", "write_answer", "check_answer",
+    "fix_answer",
+]
+
+
+class AskIn(BaseModel):
+    """role and customer_id must come from the verified login token, never from user text."""
+
+    question: str = Field(min_length=1, max_length=4000)
+    role: Role
+    customer_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{1,10}$")
+
+    @model_validator(mode="after")
+    def check_identity(self) -> Self:
+        if (self.role == CUSTOMER_ROLE) != (self.customer_id is not None):
+            raise ValueError("customer_id is required for customers and not accepted for staff")
+        if not self.question.strip():
+            raise ValueError("question is empty")
+        return self
+
+
+class LLMCallMetrics(BaseModel):
+    """One LLM call. Fields the provider doesn't report are None."""
+
+    node: Node
+    provider: str
+    model: str
+    input_tokens: int
+    cached_input_tokens: int | None = None
+    output_tokens: int
+    reasoning_tokens: int | None = None
+    latency_s: float
+    tokens_per_second: float | None = None
+    finish_reason: str | None = None
+
+
+class Metrics(BaseModel):
+    """Totals for one question, plus every call."""
+
+    llm_calls: int
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int | None
+    llm_latency_s: float
+    tokens_per_second: float | None
+    total_latency_s: float
+    calls: list[LLMCallMetrics]
+
+
+class Step(BaseModel):
+    """One tool call made by the agent or the validator."""
+
+    node: Node
+    tool: str
+    args: dict[str, Any]
+    ok: bool
+    output: str
+
+
+class QueryReport(BaseModel):
+    """One query that was tried, with its result or the reason it failed."""
+
+    purpose: str
+    sql: str
+    error: str | None = None
+    columns: list[str] = []
+    rows: list[list[Any]] = []  # at most settings.REPORT_ROWS
+    row_count: int = 0
+    truncated: bool = False  # there were more rows than row_count
+
+
+class PartReport(BaseModel):
+    """How one part of the question was answered. A simple question has one part."""
+
+    question: str
+    tables: list[str]  # whose schema was used
+    status: Status
+    answer: str
+    queries: list[QueryReport]
+    answered_by: Literal["agent", "validator"]  # the validator takes over if the agent gets stuck
+    verdict: Verdict
+    feedback: str | None = None
+
+
+class AskOut(BaseModel):
+    status: Status
+    answer: str
+    validated: bool = False  # every part that was answered was approved
+    parts: list[PartReport] = []
+    steps: list[Step] = []
+    providers: list[str] = []
+    metrics: Metrics
+
+
+class HealthOut(BaseModel):
+    status: Literal["ok", "unhealthy"]
+    dependencies: dict[str, dict[str, Any]]

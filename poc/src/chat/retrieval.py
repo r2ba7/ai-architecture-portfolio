@@ -4,11 +4,13 @@ Dense search finds chunks by meaning; BM25 finds chunks, sections and document t
 words. All levels compete in the reranker, and of a section and a chunk inside it, only the
 higher-scoring one is used. A winning chunk also brings its neighbours.
 
-What a user may read is decided here, by the audience filter on both searches.
+What a user may read is decided here, by the audience filter on every request.
 """
 
 import asyncio
+from collections.abc import Awaitable
 from dataclasses import dataclass
+from itertools import zip_longest
 
 from qdrant_client import AsyncQdrantClient, models
 
@@ -20,6 +22,12 @@ from .nodes import Node, NodeStore
 
 # Which documents each role may read: staff everything, customers only documents for everyone.
 AUDIENCES = {"admin": ["staff", "all"], "employee": ["staff", "all"], "customer": ["all"]}
+MAX_LISTED_DOCUMENTS = 100
+
+
+def readable_by(role: str) -> models.FieldCondition:
+    """The filter every request to the vector DB must have."""
+    return models.FieldCondition(key="audience", match=models.MatchAny(any=AUDIENCES[role]))
 
 
 @dataclass(frozen=True)
@@ -50,6 +58,11 @@ def fuse(rankings: list[list[str]], k: int = settings.RRF_K) -> list[str]:
         for rank, node_id in enumerate(ranking, start=1):
             scores[node_id] = scores.get(node_id, 0.0) + 1 / (k + rank)
     return sorted(scores, key=scores.__getitem__, reverse=True)
+
+
+def interleave(rankings: list[list[tuple[Node, float]]]) -> list[tuple[Node, float]]:
+    """The best of each ranking first, then the second of each, and so on."""
+    return [item for rank in zip_longest(*rankings) for item in rank if item is not None]
 
 
 def with_neighbours(node: Node, budget: int, used: list[Node]) -> list[Node]:
@@ -101,19 +114,31 @@ class Retriever:
         self.store = store
         self.services = services
 
-    async def _search(self, query, using: str | None, role: str) -> list[Node]:
-        audience = models.FieldCondition(key="audience", match=models.MatchAny(any=AUDIENCES[role]))
+    async def list_documents(self, role: str) -> list[list[Node]]:
+        """Every document this role may read: its document node, then its sections in order."""
+        points, _ = await self._call(self.qdrant.scroll(
+            settings.NODES_COLLECTION, limit=MAX_LISTED_DOCUMENTS, with_payload=True,
+            scroll_filter=models.Filter(must=[readable_by(role), models.FieldCondition(
+                key="node_type", match=models.MatchValue(value="document"))]),
+        ))
+        documents = []
+        for point in points:
+            nodes = await self.store.load(point.payload["document_id"], point.payload["version"])
+            documents.append([n for n in nodes.values() if n.type != "chunk"])
+        return sorted(documents, key=lambda nodes: nodes[0].document_title)
+
+    @staticmethod
+    async def _call[T](request: Awaitable[T]) -> T:
         try:
-            found = await self.qdrant.query_points(
-                settings.NODES_COLLECTION,
-                query=query,
-                using=using,
-                limit=settings.SEARCH_LIMIT,
-                query_filter=models.Filter(must=[audience]),
-                with_payload=True,
-            )
+            return await request
         except Exception as e:  # the client raises several unrelated exception types
             raise ServiceError("Vector DB", e) from e
+
+    async def _search(self, query, using: str | None, role: str) -> list[Node]:
+        found = await self._call(self.qdrant.query_points(
+            settings.NODES_COLLECTION, query=query, using=using, limit=settings.SEARCH_LIMIT,
+            query_filter=models.Filter(must=[readable_by(role)]), with_payload=True,
+        ))
         nodes = []
         for point in found.points:
             version = await self.store.load(point.payload["document_id"], point.payload["version"])

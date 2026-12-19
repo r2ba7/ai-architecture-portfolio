@@ -4,6 +4,7 @@ import os
 
 from ingestion import settings as ingestion_settings  # also loads .env
 from models import settings as model_settings
+from sql_agent import settings as sql_agent_settings
 
 CHAT_PORT = int(os.getenv("CHAT_PORT", "8005"))
 
@@ -15,6 +16,9 @@ DECISION_GATEWAY_URL = os.getenv(
 )
 EMBEDDING_URL = ingestion_settings.EMBEDDING_URL
 RERANKER_URL = os.getenv("RERANKER_URL", f"http://127.0.0.1:{model_settings.RERANKER_PORT}")
+SQL_AGENT_URL = os.getenv("SQL_AGENT_URL", f"http://127.0.0.1:{sql_agent_settings.SQL_AGENT_PORT}")
+# Its own limit is 240 s per question, and a question may wait for the one before it.
+SQL_AGENT_TIMEOUT_S = float(os.getenv("SQL_AGENT_TIMEOUT_S", "280"))
 HTTP_TIMEOUT_S = float(os.getenv("CHAT_HTTP_TIMEOUT_S", "120"))
 
 # The index and the chunk texts written by ingestion
@@ -36,6 +40,10 @@ NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))  # chunks added on each side of a
 SECTION_MAX_TOKENS = int(os.getenv("SECTION_MAX_TOKENS", "1500"))
 CONTEXT_MAX_TOKENS = int(os.getenv("CONTEXT_MAX_TOKENS", "3000"))  # all sources together
 
-# Answer
-ANSWER_MAX_TOKENS = int(os.getenv("ANSWER_MAX_TOKENS", "500"))
-ANSWER_TEMPERATURE = float(os.getenv("ANSWER_TEMPERATURE", "0.1"))
+# Document agent: its limits
+MAX_REWRITES = int(os.getenv("MAX_REWRITES", "2"))  # tries to find better sources
+MAX_CORRECTIONS = int(os.getenv("MAX_CORRECTIONS", "1"))  # new answers after a rejected one
+MAX_QUESTIONS = int(os.getenv("MAX_QUESTIONS", "2"))  # rewritten questions per try
+MAX_SECTIONS_READ = int(os.getenv("MAX_SECTIONS_READ", "2"))  # sections opened per try
+OUTLINE_MAX_TOKENS = int(os.getenv("OUTLINE_MAX_TOKENS", "2000"))  # list of documents and sections
+ANSWER_MAX_TOKENS = int(os.getenv("ANSWER_MAX_TOKENS", "900"))  # answer with its quotes; its check

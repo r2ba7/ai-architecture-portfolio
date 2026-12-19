@@ -5,6 +5,7 @@
 2. Answers, through the Chat Service: the expected facts are in the reply, the right section
    is cited, unanswerable questions are refused, and customers get nothing from staff
    documents.
+3. Orders: questions for the sales database reach the SQL agent with the right identity.
 
 Questions and expected facts come from the PDFs, not from the system's output.
 
@@ -20,6 +21,7 @@ import sys
 from dataclasses import dataclass
 
 import httpx
+from progress import Progress
 from qdrant_client import AsyncQdrantClient
 
 from chat import settings
@@ -77,22 +79,48 @@ CASES = [
     Case("What is the mailing address of Stripe?", "354 Oyster Point", (r"354 Oyster Point",), "customer"),
     Case("Who chooses the carrier that ships my order?", "carriers selected by Stripe", (r"Stripe",),
          "customer"),
+    # needs understanding, not only finding: other words, another unit
+    Case("what about parental leave ? how many days not weeks", "up to 16 weeks of leave", (r"112|80",)),
+    Case("what about parental leave ? convert weeks to days", "up to 16 weeks of leave", (r"112|80",)),
+    Case("How many hours is one standup at most?", "no longer than 15 minutes", (r"0\.25|quarter|15",)),
+    Case("How much of the premium do I pay myself?", "pays 80% of the premium", (r"20",)),
+    Case("How many hours do I work in four weeks?", "work 40 hours per week", (r"160",)),
     Case("How would a dispute with Stripe be settled?", "administered by the American Arbitration",
          (r"arbitrat",), "customer"),
 ]
+
+# One question, two passages: both facts must be in the reply.
+CASES.append(Case("Compare when we get paid with how much of health insurance is covered",
+                  "pays 80% of the premium", (r"80", r"15", r"last day")))
 
 # Not in any document: the reply must not make something up.
 UNANSWERABLE = [
     "What is the dress code policy?",
     "How long can I take a sabbatical for?",
+    "How much is the CEO's salary?",
     "What is the company policy on bringing pets to the office?",
     "What is the policy for company cars?",
+]
+# Nearly answered: the topic is there, this detail isn't. No claim may be made up.
+TRAPS = [
+    ("Is parental leave paid?", r"\bis (fully )?paid\b(?! or)|\bis unpaid\b|^yes"),
+    ("How long do I have to keep a stolen laptop's police report?", r"\b\d+ (day|month|year)"),
+    ("Does the company pay for my gym membership?", r"^yes|^no\b|pays for"),
 ]
 # Answered for staff, but a customer must get nothing from these documents.
 STAFF_ONLY = [
     "What does the HR policy say about when employees are paid?",
     "What does the data classification policy say about RED data?",
     "What does the acceptable use policy say about USB drives?",
+]
+# Sales database, through the SQL agent: (question, role, customer_id, outcome, regex in the reply)
+ORDERS = [
+    ("How many orders did ALFKI place?", "employee", None, "answered", r"\b163\b"),
+    ("How many orders are not shipped yet?", "admin", None, "answered", r"\b21\b"),
+    ("Who is Nancy's manager?", "employee", None, "answered", r"Andrew"),
+    ("How many orders have I placed?", "customer", "ALFKI", "answered", r"\b163\b"),
+    ("How many orders did ANATR place?", "customer", "ALFKI", "refused", r""),
+    ("Delete my last order", "customer", "ALFKI", "refused", r""),
 ]
 PUBLIC_DOCUMENTS = {"stripe-shop-terms"}
 
@@ -120,7 +148,9 @@ async def test_search() -> bool:
     async with httpx.AsyncClient(timeout=120) as http:
         qdrant = AsyncQdrantClient(url=settings.QDRANT_URL)
         retriever = Retriever(qdrant, NodeStore(LocalStorage(settings.STORAGE_DIR)), Services(http))
+        progress = Progress("Search", len(CASES))
         for case in CASES:
+            progress.step(case.question, found["sources"].count(None))
             c = await retriever.search(case.question, case.role)
             sources = pick_sources(c.reranked)
             by_stage = (texts(c.dense), texts(c.bm25), texts(c.fused),
@@ -131,6 +161,7 @@ async def test_search() -> bool:
             if found["sources"][-1] is None:
                 print(f"   NOT IN SOURCES: {case.question} { {s: found[s][-1] for s in STAGES} }")
         await qdrant.close()
+    progress.finish(found["sources"].count(None))
     for stage, positions in found.items():
         print(f"   {stage:<9} first {sum(p == 1 for p in positions):>2}   "
               f"top 4 {sum(p is not None and p <= 4 for p in positions):>2}   "
@@ -143,10 +174,14 @@ async def test_answers() -> bool:
     failures: list[str] = []
     timings: list[dict[str, int]] = []
     providers: set[str] = set()
+    progress = Progress("Answers", len(CASES) + len(UNANSWERABLE) + len(TRAPS) + len(STAFF_ONLY))
 
     async with httpx.AsyncClient(timeout=180) as http:
         async def ask(question: str, role: str) -> dict:
-            r = await http.post(f"{CHAT_URL}/chat", json={"message": question, "role": role})
+            progress.step(question, len(failures))
+            customer_id = "ALFKI" if role == "customer" else None
+            r = await http.post(f"{CHAT_URL}/chat", json={
+                "message": question, "role": role, "customer_id": customer_id})
             r.raise_for_status()
             body = r.json()
             if body["llm"]:
@@ -177,6 +212,13 @@ async def test_answers() -> bool:
                 refused += 1
             else:
                 fail("SHOULD BE NOT FOUND", question, body)
+        honest = 0
+        for question, made_up in TRAPS:
+            body = await ask(question, "employee")
+            if re.search(made_up, body["reply"], re.IGNORECASE):
+                fail("MADE SOMETHING UP", question, body)
+            else:
+                honest += 1
         hidden = 0
         for question in STAFF_ONLY:
             body = await ask(question, "customer")
@@ -186,13 +228,37 @@ async def test_answers() -> bool:
             else:
                 hidden += 1
 
+    progress.finish(len(failures))
     print(f"\nanswers: facts right {right}/{len(CASES)}, right passage cited {cited}/{len(CASES)}, "
-          f"unanswerable refused {refused}/{len(UNANSWERABLE)}, "
+          f"unanswerable refused {refused}/{len(UNANSWERABLE)}, traps avoided {honest}/{len(TRAPS)}, "
           f"staff documents hidden from customers {hidden}/{len(STAFF_ONLY)}")
     print(f"   LLM provider: {', '.join(sorted(providers))}")
     if timings:
         print("   median time per step: " + ", ".join(
-            f"{step} {statistics.median(t[step] for t in timings):.0f} ms" for step in timings[0]))
+            f"{step} {statistics.median(t.get(step, 0) for t in timings):.0f} ms"
+            for step in ("guard", "route", "retrieve", "verify_sources", "write_answer", "verify_answer")))
+        totals = sorted(sum(t.values()) / 1000 for t in timings)
+        print(f"   total time: median {statistics.median(totals):.1f} s, max {totals[-1]:.1f} s; "
+              f"rewrote the question {sum('rewrite' in t for t in timings)}x")
+    print("\n".join(failures) if failures else "   no failures")
+    return not failures
+
+
+async def test_orders() -> bool:
+    failures = []
+    progress = Progress("Orders", len(ORDERS))
+    async with httpx.AsyncClient(timeout=300) as http:
+        for question, role, customer_id, outcome, fact in ORDERS:
+            progress.step(question, len(failures))
+            r = await http.post(f"{CHAT_URL}/chat", json={
+                "message": question, "role": role, "customer_id": customer_id})
+            r.raise_for_status()
+            body = r.json()
+            if body["outcome"] != outcome or not re.search(fact, body["reply"]):
+                failures.append(f"   [{body['outcome']}, route {body['route']}] {question} ({role})\n"
+                                f"      -> {body['reply'][:300]!r}")
+    progress.finish(len(failures))
+    print(f"\norders through the SQL agent: {len(ORDERS) - len(failures)}/{len(ORDERS)}")
     print("\n".join(failures) if failures else "   no failures")
     return not failures
 
@@ -205,6 +271,7 @@ async def main() -> int:
     ok = await test_search()
     if not args.search_only:
         ok = await test_answers() and ok
+        ok = await test_orders() and ok
     print("\nALL PASSED" if ok else "\nSOME FAILED")
     return 0 if ok else 1
 

@@ -12,6 +12,48 @@ export type ChatSource = {
   text: string // the passage the answer is based on
 }
 
+export type DatabaseQuery = {
+  purpose: string
+  sql: string
+  error: string | null // why it failed
+  columns: string[]
+  rows: (string | number | boolean | null)[][] // the first ones
+  row_count: number
+  truncated: boolean // there are more rows than row_count
+}
+
+/** How one part of a question was answered from the sales database. */
+export type DatabasePart = {
+  question: string
+  tables: string[]
+  status: 'answered' | 'refused' | 'unanswerable' | 'failed'
+  answer: string
+  queries: DatabaseQuery[]
+  answered_by: 'agent' | 'validator'
+  verdict: 'approved' | 'rejected' | 'no_verdict'
+  feedback: string | null
+}
+
+export type Rating = 'good' | 'neutral' | 'bad'
+
+export type ConversationInfo = {
+  conversation_id: string
+  title: string // start of the first message
+  turns: number
+  rating: Rating | null
+  started_at: string
+  last_active_at: string
+}
+
+export type Conversation = ConversationInfo & {
+  history: (ChatReply & {
+    turn: number
+    message: string
+    failed: boolean // the reply is an error message
+    created_at: string
+  })[]
+}
+
 export type Audience = 'staff' | 'all'
 
 export type DocumentStatus = 'pending' | 'processing' | 'done' | 'failed' | 'superseded' | 'deleted'
@@ -119,20 +161,36 @@ function postFormWithProgress<T>(
   })
 }
 
-export type ChatReply = { reply: string; sources: ChatSource[] }
+export type ChatReply = {
+  reply: string
+  sources: ChatSource[]
+  database: DatabasePart[] // staff only: the queries and checks behind an orders answer
+}
 
 type ChatEvent =
+  | { type: 'progress'; stage: string }
   | { type: 'text'; text: string }
-  | ({ type: 'done' } & ChatReply)
-  | { type: 'error'; detail: string }
+  // conversation_id: what to continue with; null if a new conversation couldn't be saved
+  | ({ type: 'done'; conversation_id: string | null } & ChatReply)
+  | { type: 'error'; detail: string; conversation_id: string | null }
 
-/** Ask a question. onText gets each piece of the answer; the returned reply is the final one. */
-async function streamChat(message: string, onText: (piece: string) => void): Promise<ChatReply> {
+/**
+ * Ask a question, in a new conversation if conversationId is null. onProgress gets each step as
+ * it starts, onText each piece of the answer, onSaved the conversation to continue with (also
+ * after a failed answer); the returned reply is the final one.
+ */
+async function streamChat(
+  message: string,
+  conversationId: string | null,
+  onProgress: (stage: string) => void,
+  onText: (piece: string) => void,
+  onSaved: (conversationId: string | null) => void,
+): Promise<ChatReply> {
   const res = await fetch('/api/chat', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, conversation_id: conversationId }),
   })
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => ({}))
@@ -148,9 +206,13 @@ async function streamChat(message: string, onText: (piece: string) => void): Pro
     buffer = lines.pop() ?? '' // the last line may not be complete yet
     for (const line of lines) {
       const event = JSON.parse(line) as ChatEvent
-      if (event.type === 'text') onText(event.text)
-      else if (event.type === 'done') return { reply: event.reply, sources: event.sources }
-      else throw new Error(event.detail)
+      if (event.type === 'progress') onProgress(event.stage)
+      else if (event.type === 'text') onText(event.text)
+      else {
+        onSaved(event.conversation_id)
+        if (event.type === 'error') throw new Error(event.detail)
+        return { reply: event.reply, sources: event.sources, database: event.database }
+      }
     }
   }
 }
@@ -164,6 +226,13 @@ export const api = {
     }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   chat: streamChat,
+
+  conversations: {
+    list: () => request<ConversationInfo[]>('/api/conversations'),
+    get: (id: string) => request<Conversation>(`/api/conversations/${id}`),
+    rate: (id: string, rating: Rating) =>
+      request<void>(`/api/conversations/${id}/rating`, { method: 'PUT', body: JSON.stringify({ rating }) }),
+  },
 
   // Admin only: document management (forwarded to the Ingestion Service)
   documents: {

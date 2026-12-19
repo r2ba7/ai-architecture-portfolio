@@ -1,6 +1,6 @@
 """Chat Service (FastAPI), port 8005.
 
-Internal service: only the Backend calls it, with the role from the verified login token.
+Internal service: only the Backend calls it, with the identity from the verified login token.
 It binds to 127.0.0.1 and has no auth of its own in the PoC.
 
 Run: uv run chat-svc
@@ -11,12 +11,12 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from qdrant_client import AsyncQdrantClient
 
 from ingestion.health import check_all
@@ -24,12 +24,14 @@ from ingestion.sparse import encode_query
 from ingestion.storage import LocalStorage
 from ingestion.tokens import count_tokens
 from models.routes import Route
+from sql_agent.schemas import PartReport
 
 from . import settings
 from .clients import ServiceError, Services
-from .graph import ChatState, Outcome, build_graph
+from .graph import build_graph
 from .nodes import NodeStore
 from .retrieval import Retriever
+from .state import ChatState, Outcome
 
 log = logging.getLogger("chat")
 
@@ -57,6 +59,13 @@ app = FastAPI(title="Chat Service", lifespan=lifespan)
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     role: Literal["admin", "employee", "customer"]
+    customer_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{1,10}$")
+
+    @model_validator(mode="after")
+    def check_identity(self) -> Self:
+        if (self.role == "customer") != (self.customer_id is not None):
+            raise ValueError("customer_id is required for customers and not accepted for staff")
+        return self
 
 
 class SourceOut(BaseModel):
@@ -74,6 +83,7 @@ class ChatOut(BaseModel):
     outcome: Outcome
     route: Route | None  # None when the guard blocked the message
     sources: list[SourceOut]
+    database: list[PartReport]  # every query behind an answer from the sales database
     # For monitoring; the Backend doesn't pass these on to the browser.
     guard_score: float
     route_probability: float | None
@@ -99,6 +109,7 @@ def to_response(state: ChatState) -> ChatOut:
             )
             for s in state.get("sources", [])
         ],
+        database=state.get("database", []),
         guard_score=state["guard_score"],
         route_probability=state.get("route_probability"),
         route_provider=state.get("route_provider"),
@@ -123,30 +134,44 @@ async def chat(request: Request, body: ChatIn) -> ChatOut:
 
 @app.post("/chat/stream")
 async def chat_stream(request: Request, body: ChatIn) -> StreamingResponse:
-    """The answer while it is written, as one JSON object per line:
+    """The steps as they happen, then the checked answer, as one JSON object per line:
 
-    {"type": "text", "text": ...}    the next piece of the answer
-    {"type": "done", ...ChatOut}     the final answer with its sources. It replaces the pieces,
-                                     because citations are only checked at the end.
+    {"type": "progress", "stage": ...}  whenever a step starts
+    {"type": "done", ...ChatOut}     the answer with its sources
     {"type": "error", "detail": ...} instead of "done", when a service is down
     """
 
-    async def events() -> AsyncIterator[str]:
+    graph = request.app.state.graph
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()  # None = the end
+
+    async def work() -> None:
         state: ChatState = {}
         try:
-            async for mode, data in request.app.state.graph.astream(
+            async for mode, data in graph.astream(
                 body.model_dump(), stream_mode=["custom", "values"]
             ):
                 if mode == "custom":
-                    yield json.dumps({"type": "text", "text": data}) + "\n"
+                    queue.put_nowait(data)
                 else:
                     state = data
-            yield json.dumps({"type": "done", **to_response(state).model_dump()}) + "\n"
+            queue.put_nowait({"type": "done", **to_response(state).model_dump()})
         except ServiceError as e:
-            yield json.dumps({"type": "error", "detail": unavailable(e)}) + "\n"
+            queue.put_nowait({"type": "error", "detail": unavailable(e)})
         except Exception:
             log.exception("Chat failed")
-            yield json.dumps({"type": "error", "detail": "Something went wrong, please try again"}) + "\n"
+            queue.put_nowait({"type": "error", "detail": "Something went wrong, please try again"})
+        finally:
+            queue.put_nowait(None)
+
+    async def events() -> AsyncIterator[str]:
+        # The graph runs in its own task. Run directly in this generator, its current step kept
+        # going after the user left, and with it the SQL agent.
+        task = asyncio.create_task(work())
+        try:
+            while (event := await queue.get()) is not None:
+                yield json.dumps(event) + "\n"
+        finally:
+            task.cancel()
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
 
@@ -165,6 +190,7 @@ async def health(request: Request) -> dict:
         "guard_service": lambda: services.health(settings.GUARD_URL),
         "llm_gateway": lambda: services.health(settings.GATEWAY_URL),
         "decision_gateway": lambda: services.health(settings.DECISION_GATEWAY_URL),
+        "sql_agent": lambda: services.health(settings.SQL_AGENT_URL),
         "embedding_service": lambda: services.health(settings.EMBEDDING_URL),
         "reranker_service": lambda: services.health(settings.RERANKER_URL),
         "vector_db": vector_db,

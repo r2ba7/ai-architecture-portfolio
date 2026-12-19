@@ -1,8 +1,12 @@
 """HTTP clients for the services the Chat Service calls."""
 
+import json
+from collections.abc import Callable
+
 import httpx
 
 from models.routes import Route, read_route, route_request
+from sql_agent.schemas import AskOut
 
 from . import settings
 
@@ -55,6 +59,29 @@ class Services:
             {"query": query, "documents": documents, "top_k": len(documents)},
         )
         return [(x["index"], x["score"]) for x in r.json()["results"]]
+
+    async def ask_database(
+        self, question: str, role: str, customer_id: str | None, on_stage: Callable[[str], None]
+    ) -> AskOut:
+        """Answer from the sales database. role and customer_id decide which rows are visible."""
+        body = {"question": question, "role": role, "customer_id": customer_id}
+        try:
+            async with self.http.stream(
+                "POST", f"{settings.SQL_AGENT_URL}/ask/stream", json=body,
+                timeout=settings.SQL_AGENT_TIMEOUT_S,
+            ) as r:
+                r.raise_for_status()
+                async for line in r.aiter_lines():
+                    event = json.loads(line)
+                    if event["type"] == "stage":
+                        on_stage(event["stage"])
+                    elif event["type"] == "done":
+                        return AskOut.model_validate(event["result"])
+                    else:
+                        raise RuntimeError(event["detail"])
+            raise RuntimeError("the answer was cut off")
+        except (httpx.HTTPError, ValueError, RuntimeError) as e:
+            raise ServiceError("SQL Agent", e) from e
 
     async def health(self, url: str) -> str:
         r = await self.http.get(f"{url}/health", timeout=5)
