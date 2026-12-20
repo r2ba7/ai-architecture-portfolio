@@ -10,7 +10,7 @@
     answer_parts                       one after the other: they share one GPU
       |
       |--(one part)--> END
-    combine --> END                    one reply from several, with headings
+    combine --> END                    one reply from several, see combine.py
 
 Each part runs in a graph of its own:
 
@@ -26,7 +26,6 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -39,14 +38,14 @@ from sql_agent import settings as sql_agent_settings
 from sql_agent.llm import GatewayChat
 
 from . import settings
-from .checks import renumber_citations
 from .clients import ServiceError, Services
+from .combine import Combiner, put_together
 from .document_agent import DocumentAgent
 from .login import check_login, says_who
 from .memory import Remembering, Topic
 from .names import NameList
 from .prompts import BLOCKED_REPLY, SMALL_TALK_REPLY
-from .retrieval import Retriever, Source
+from .retrieval import Retriever
 from .router import Router
 from .similar import SimilarQuestions
 from .stages import NAMES, describe, show_path
@@ -105,26 +104,6 @@ def _merge(topics: list[Part]) -> Part:
         "heading": ", ".join(t.heading for t in topics if t.heading),
         "topics": len(topics),
     })
-
-
-def combine_answers(parts: list[Part], answers: list[PartState]) -> dict[str, Any]:
-    """One reply from several, each under its heading, with sources numbered throughout. Code does
-    it: the answers are already checked, and an LLM could change them."""
-    sections: list[str] = []
-    sources: list[Source] = []
-    database = []
-    for part, answer in zip(parts, answers):
-        own = answer.get("sources", [])
-        numbers = {s.number: len(sources) + i for i, s in enumerate(own, start=1)}
-        reply = renumber_citations(answer["reply"], numbers)
-        sources += [replace(s, number=numbers[s.number]) for s in own]
-        database += answer.get("database", [])
-        sections.append(f"{part.heading.strip() or part.question}\n{reply}")
-    outcomes = {a["outcome"] for a in answers}
-    return {
-        "reply": "\n\n".join(sections), "sources": sources, "database": database,
-        "outcome": next(o for o in OUTCOME_ORDER if o in outcomes),
-    }
 
 
 def llm_builder(http: httpx.AsyncClient) -> BuildLLM:
@@ -221,6 +200,7 @@ def build_graph(
 ) -> CompiledStateGraph:
     part_graph = build_part_graph(services, retriever, remembering, build_llm)
     router = Router(build_llm, NameList(services))
+    combiner = Combiner(build_llm)
 
     async def guard(state: ChatState) -> dict[str, Any]:
         show("understand")
@@ -312,8 +292,16 @@ def build_graph(
         return update
 
     async def combine(state: ChatState) -> dict[str, Any]:
-        with trace().step("combine", "combine", parts=len(state["parts"])):
-            return combine_answers(state["parts"], state["answers"])
+        show("combine")
+        sections, sources = put_together(state["parts"], state["answers"])
+        with trace().step("combine", "combine", parts=len(sections)):
+            reply = await combiner(state["message"], sections)
+        outcomes = {a["outcome"] for a in state["answers"]}
+        return {
+            "reply": reply, "sources": sources,
+            "database": [r for a in state["answers"] for r in a.get("database", [])],
+            "outcome": next(o for o in OUTCOME_ORDER if o in outcomes),
+        }
 
     graph = StateGraph(ChatState)
     for step in (guard, understand, choose_places, combine):

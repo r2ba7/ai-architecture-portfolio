@@ -5,6 +5,7 @@ Run: uv run reranker-svc   (port 8002)
 
 from contextlib import asynccontextmanager
 
+import torch
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -69,6 +70,10 @@ async def rerank(body: RerankRequest) -> RerankResponse:
 async def health() -> dict:
     if state.get("model") is None:
         raise HTTPException(503, "Model not loaded")
+    try:  # the loaded model alone doesn't show that the graphics card is still there
+        await run_in_threadpool(lambda: torch.ones(1, device=settings.RERANKER_DEVICE).sum().item())
+    except RuntimeError as e:
+        raise HTTPException(503, f"The device {settings.RERANKER_DEVICE} doesn't work") from e
     return {"status": "ok", "model": settings.RERANKER_MODEL_ID, "device": settings.RERANKER_DEVICE}
 
 

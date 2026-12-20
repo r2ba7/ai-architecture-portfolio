@@ -76,26 +76,28 @@ class Computer(Collector):
 
     def __init__(self) -> None:
         psutil.cpu_percent()  # the first call only starts the measurement
-        try:
-            pynvml.nvmlInit()
-            self._gpu = pynvml.nvmlDeviceGetHandleByIndex(0)
-        except pynvml.NVMLError as e:
-            self._gpu = None
-            log.warning("No GPU measurements: %s", e)
+        self._gpu_works = True  # warn once when it stops, not at every measurement
 
     def collect(self) -> Iterator[GaugeMetricFamily]:
         memory = psutil.virtual_memory()
         yield _gauge("computer_cpu_ratio", "CPU use since the last measurement", psutil.cpu_percent() / 100)
         yield _gauge("computer_ram_used_bytes", "RAM in use", memory.used)
         yield _gauge("computer_ram_total_bytes", "RAM", memory.total)
-        if self._gpu is None:
-            return
         try:
-            gpu_memory = pynvml.nvmlDeviceGetMemoryInfo(self._gpu)
-            use = pynvml.nvmlDeviceGetUtilizationRates(self._gpu).gpu
+            # Opened every time: a laptop can switch its graphics card off and on again.
+            pynvml.nvmlInit()
+            try:
+                gpu = pynvml.nvmlDeviceGetHandleByIndex(0)
+                gpu_memory = pynvml.nvmlDeviceGetMemoryInfo(gpu)
+                use = pynvml.nvmlDeviceGetUtilizationRates(gpu).gpu
+            finally:
+                pynvml.nvmlShutdown()
         except pynvml.NVMLError as e:
-            log.warning("GPU measurement failed: %s", e)
+            if self._gpu_works:
+                log.warning("No GPU measurements: %s", e)
+            self._gpu_works = False
             return
+        self._gpu_works = True
         yield _gauge("computer_gpu_ratio", "GPU use", use / 100)
         yield _gauge("computer_gpu_memory_used_bytes", "GPU memory in use", gpu_memory.used)
         yield _gauge("computer_gpu_memory_total_bytes", "GPU memory", gpu_memory.total)

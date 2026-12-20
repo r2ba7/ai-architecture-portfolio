@@ -57,3 +57,8 @@ MIN_VOTES = int(os.getenv("MIN_VOTES", "3"))  # of these versions and the user's
 VOTE_TOP = int(os.getenv("VOTE_TOP", "5"))  # a version votes for its best passages
 MAX_CORRECTIONS = int(os.getenv("MAX_CORRECTIONS", "1"))  # new answers after a rejected one
 ANSWER_MAX_TOKENS = int(os.getenv("ANSWER_MAX_TOKENS", "900"))  # answer with its quotes; its check
+
+# Several answers in one reply (combine.py). Longer ones stay under their headings: writing them all
+# again would take long.
+COMBINE_MAX_CHARS = int(os.getenv("COMBINE_MAX_CHARS", "3000"))
+COMBINE_MAX_TOKENS = int(os.getenv("COMBINE_MAX_TOKENS", "1200"))

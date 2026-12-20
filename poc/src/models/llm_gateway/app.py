@@ -19,11 +19,13 @@ from monitoring.metrics import measure
 from .. import settings
 from ..gateway import Gateway, Provider
 from ..openrouter import provider as openrouter
+from ..qwen.card import CardWatch
 from . import token_count
 
 gateway = Gateway([
     Provider("qwen", f"{settings.QWEN_URL}/v1/chat/completions", settings.QWEN_MODEL_NAME,
-             health_url=f"{settings.QWEN_URL}/health", complete=token_count.add_reasoning),
+             health_url=f"{settings.QWEN_URL}/health", complete=token_count.add_reasoning,
+             problem=CardWatch().problem if settings.QWEN_GPU_LAYERS != "0" else None),
     Provider(openrouter.NAME, openrouter.CHAT_URL, openrouter.MODEL, openrouter.HEADERS),
 ])
 

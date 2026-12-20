@@ -33,6 +33,8 @@ class Provider:
     health_url: str | None = None  # None: OpenRouter, checked through its key endpoint
     # Adds what the provider doesn't report to its answer. Not for streams.
     complete: Callable[[httpx.AsyncClient, dict[str, Any]], Awaitable[None]] | None = None
+    # Finds what the provider's own health page doesn't show. Gets whether that page was ok.
+    problem: Callable[[bool], str | None] | None = None
     healthy: bool = False
     checked_at: float | None = None
     detail: str = "not checked yet"
@@ -68,6 +70,8 @@ class Gateway:
             detail = r.json().get("status", "ok") if ok else f"HTTP {r.status_code}"
         except (httpx.HTTPError, ValueError) as e:
             ok, detail = False, type(e).__name__
+        if p.problem and (problem := await asyncio.to_thread(p.problem, ok)):
+            ok, detail = False, problem
         p.set_health(ok, detail)
 
     async def _health_loop(self) -> None:

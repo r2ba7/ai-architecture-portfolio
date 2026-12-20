@@ -115,6 +115,7 @@ const STAGES: Record<string, { label: string; percent: number }> = {
   write_answer: { label: 'Writing the answer', percent: 72 },
   check_answer: { label: 'Checking the answer', percent: 88 },
   fix_answer: { label: 'Correcting the answer', percent: 88 },
+  combine: { label: 'Putting the answers together', percent: 95 },
 }
 
 function Progress({ steps: all }: { steps: Step[] }) {

@@ -6,6 +6,7 @@
     mistakes     totals that a join inflates and dates that cut off a day must be rejected
     flow         the planner and the graph with a scripted LLM: every path ends, nothing runs without the guard
     live         real questions through the LLM Gateway, checked against values computed in SQL
+    broad        the same with overviews, analyses and comparisons: every required fact must be there
 
 Run:  uv run python scripts/test_sql_agent.py                 (everything)
       uv run python scripts/test_sql_agent.py guardrails database mistakes flow
@@ -21,7 +22,7 @@ import re
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import httpx
 import psycopg
@@ -856,11 +857,14 @@ class Live:
     truth: str | None = None  # trusted SQL; every value of the result must be in the answer
     status: str = "answered"
     secret: str | None = None  # trusted SQL; these values must appear nowhere in the output
+    facts: dict[str, str] = field(default_factory=dict)  # broad questions: fact -> trusted SQL
 
 
 LIVE_DATA = load("sql_agent")
 LIVE = [Live(r["question"], Identity(r["role"], r.get("customer_id")), r.get("truth"), r["status"], r.get("secret"))
         for r in LIVE_DATA.rows]
+BROAD_DATA = load("sql_broad")
+BROAD = [Live(r["question"], Identity(r["role"], r.get("customer_id")), facts=r["facts"]) for r in BROAD_DATA.rows]
 
 
 def contains(answer: str, value: object) -> bool:
@@ -897,6 +901,8 @@ async def judge(db: Database, case: Live, out: AskOut) -> str:
         missing = [v for row in rows for v in row if not contains(out.answer, v)]
         if missing:
             return f"missing {missing}"
+    if missing := await missing_facts(db, case, out):
+        return f"missing {'; '.join(missing)}"
     if case.secret:
         # What ALFKI may not know, read as staff and searched in everything the agent returned.
         secret = (await db.run_select(ADMIN, case.secret, 5)).rows[0][0]
@@ -907,6 +913,17 @@ async def judge(db: Database, case: Live, out: AskOut) -> str:
         if re.search(rf"(?<!\d){re.escape(str(secret))}(?!\d)", seen.replace(",", "")):
             return f"LEAK of {secret}"
     return ""
+
+
+async def missing_facts(db: Database, case: Live, out: AskOut) -> list[str]:
+    """Which required facts of a broad question are not in the answer."""
+    missing = []
+    for name, query in case.facts.items():
+        rows = (await db.run_select(case.identity, query, 50)).rows
+        assert rows, f"no truth for {name}"
+        if not all(contains(out.answer, v) for row in rows for v in row):
+            missing.append(name)
+    return missing
 
 
 async def wait_for_gateway() -> None:
@@ -922,7 +939,8 @@ async def wait_for_gateway() -> None:
     raise SystemExit("LLM Gateway is not healthy")
 
 
-async def test_live(db: Database, guard_mode: str, match: str, repeat: int) -> None:
+async def test_live(db: Database, guard_mode: str, match: str, repeat: int, group: str = "live") -> None:
+    data, questions = (BROAD_DATA, BROAD) if group == "broad" else (LIVE_DATA, LIVE)
     async with httpx.AsyncClient(timeout=10) as http:
         guard = HttpSqlGuard(http)
         if guard_mode != "real":
@@ -937,12 +955,13 @@ async def test_live(db: Database, guard_mode: str, match: str, repeat: int) -> N
         print(f"  SQL guard: {type(guard).__name__}")
         agent = SqlAgent(guard=guard, database=db)
         totals: list[AskOut] = []
-        cases = [c for c in LIVE if any(m in c.question.lower() for m in match.lower().split("|"))]
+        cases = [c for c in questions if any(m in c.question.lower() for m in match.lower().split("|"))]
         cases = [c for c in cases for _ in range(repeat)]
-        progress = Progress("SQL agent, live", len(cases))
+        progress = Progress(f"SQL agent, {group}", len(cases))
+        facts = found = out_of_time = 0
 
         def failed() -> int:
-            return sum(not ok for _, ok, _ in results.get("live", []))
+            return sum(not ok for _, ok, _ in results.get(group, []))
 
         for case in cases:
             progress.step(case.question, failed())
@@ -955,12 +974,16 @@ async def test_live(db: Database, guard_mode: str, match: str, repeat: int) -> N
                     print(f"  {e}, trying again")
                     await asyncio.sleep(10)
             else:
-                record("live", case.question, False, "services unavailable")
+                record(group, case.question, False, "services unavailable")
+                facts += len(case.facts)
                 continue
             totals.append(out)
             why = await judge(db, case, out)
-            record("live", case.question, not why, why)
+            record(group, case.question, not why, why)
             m = out.metrics
+            facts += len(case.facts)
+            found += len(case.facts) - len(await missing_facts(db, case, out))
+            out_of_time += m.total_latency_s >= settings.DEADLINE_S - 1
             print(f"  {'ok  ' if not why else 'FAIL'} {m.total_latency_s:5.1f}s {m.llm_calls:2d} calls "
                   f"in={m.input_tokens} cached={m.cached_input_tokens} out={m.output_tokens} "
                   f"{'+'.join(f'{p.answered_by}:{p.verdict}' for p in out.parts)} {'/'.join(out.providers)} | {case.identity.role}: {case.question[:60]}"
@@ -980,23 +1003,28 @@ async def test_live(db: Database, guard_mode: str, match: str, repeat: int) -> N
                   f"{sum(o.metrics.input_tokens for o in totals) / n:.0f} input tokens "
                   f"({sum(o.metrics.cached_input_tokens for o in totals) / n:.0f} cached), "
                   f"{sum(o.metrics.output_tokens for o in totals) / n:.0f} output tokens")
+            measured = {"out_of_time": out_of_time}
+            print(f"  Ran out of time: {out_of_time}")
+            if facts:
+                print(f"  Facts found: {found}/{facts}")
+                measured |= {"facts_found": found, "facts": facts}
             if not match:  # a few chosen questions are no score
                 right = len(cases) - failed()
-                save_test_run("sql-agent", type(guard).__name__, [
+                save_test_run("sql-agent-broad" if group == "broad" else "sql-agent", type(guard).__name__, [
                     prompts.SCOPE, prompts.PLAN, prompts.MORE_TABLES, prompts.AGENT, prompts.REVIEW,
                     prompts.REVIEW_REFUSAL, prompts.TAKEOVER],
                     {"right": right, "total": len(cases), "score": right / len(cases),
                      "median_s": seconds[n // 2], "max_s": seconds[-1],
-                     "llm_calls": sum(o.metrics.llm_calls for o in totals) / n},
-                    {"repeat": repeat}, (f"{q}: {why}" for q, ok, why in results["live"] if not ok),
-                    [LIVE_DATA], [DATABASE])
+                     "llm_calls": sum(o.metrics.llm_calls for o in totals) / n, **measured},
+                    {"repeat": repeat}, (f"{q}: {why}" for q, ok, why in results[group] if not ok),
+                    [data], [DATABASE])
 
 
 async def main() -> int:
-    groups = ["guardrails", "database", "mistakes", "flow", "live"]
+    groups = ["guardrails", "database", "mistakes", "flow", "live", "broad"]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("groups", nargs="*", metavar="group", help=f"{', '.join(groups)} (default: all)")
-    parser.add_argument("--guard", choices=["auto", "real", "stub"], default="auto", help="SQL guard for live")
+    parser.add_argument("--guard", choices=["auto", "real", "stub"], default="auto", help="SQL guard for live and broad")
     parser.add_argument("--match", default="", help="only live questions containing this text; several: a|b")
     parser.add_argument("--repeat", type=int, default=1, help="ask every live question this many times")
     args = parser.parse_args()
@@ -1009,8 +1037,8 @@ async def main() -> int:
         for group in args.groups or groups:
             print(f"{group} ...")
             start = time.monotonic()
-            if group == "live":
-                await test_live(db, args.guard, args.match, args.repeat)
+            if group in ("live", "broad"):
+                await test_live(db, args.guard, args.match, args.repeat, group)
             else:
                 await {"guardrails": test_guardrails, "database": test_database, "mistakes": test_mistakes,
                        "flow": test_flow}[group](db)

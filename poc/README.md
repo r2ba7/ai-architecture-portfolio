@@ -244,7 +244,7 @@ guard -> understand -> choose places -> answer each part -> (more than one part?
 2. **Understand**: the LLM rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?") and splits it into topics, as many as there are. Only this step and answers from memory see the conversation; the agents get a complete question.
 3. **Choose places**: the router picks `documents`, `orders` or `other` for each topic (see below). A claim or question about who the user is ("I'm customer X", "Am I an admin?") goes to `login`: code (`login.py`) compares it with the login token and says who is signed in. Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
 4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
-5. **Combine**: only if there is more than one part. Code puts each answer under a heading and numbers the sources throughout. No LLM, because the answers are already checked and it could change them.
+5. **Combine**: only if there is more than one part. Code numbers the sources throughout, and Qwen writes the answers as one text. Code then compares: if a number or source is missing or new, the user gets each answer under its own heading instead. Long answers always stay under headings. Not measured yet: `scripts/test_combine.py` has 106 cases.
 
 `scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 54 right, median 1.8 s, max 5.7 s.
 
@@ -341,7 +341,7 @@ The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from t
 - **Long lists:** "show all my orders" gives the total and the newest 10. Any other result of more than 20 rows is answered with the number of rows and the first 10.
 - One question runs at a time, because Qwen's context is shared.
 
-`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (384 checks), and 66 real questions with `live`. `scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
+`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (384 checks), and 66 real questions with `live`. `broad` asks 110 overviews, analyses and comparisons with 297 required facts (not finished yet). `scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
 
 | Who decides | Right | Time |
 |---|---|---|
