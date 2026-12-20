@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS memory.conversations (
     customer_id     TEXT,
     started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_active_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    rating          TEXT CHECK (rating IN ('good', 'neutral', 'bad')),
+    rating          TEXT CHECK (rating IN ('good', 'bad')),
     rated_at        TIMESTAMPTZ,
     CHECK ((role = 'customer') = (customer_id IS NOT NULL)),
     CHECK ((rating IS NULL) = (rated_at IS NULL))
@@ -185,6 +185,8 @@ CREATE TABLE IF NOT EXISTS logs.judgements (
         REFERENCES memory.conversation_history(conversation_id, turn) ON DELETE CASCADE
 );
 
+ALTER TABLE memory.conversations DROP CONSTRAINT IF EXISTS conversations_rating_check;
+ALTER TABLE memory.conversations ADD CONSTRAINT conversations_rating_check CHECK (rating IN ('good', 'bad'));
 DROP TABLE IF EXISTS logs.system_metrics;
 UPDATE memory.conversation_history SET metadata = metadata - 'peak' WHERE metadata ? 'peak';
 

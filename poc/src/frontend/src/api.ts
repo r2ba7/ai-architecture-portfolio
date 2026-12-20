@@ -34,7 +34,7 @@ export type DatabasePart = {
   feedback: string | null
 }
 
-export type Rating = 'good' | 'neutral' | 'bad'
+export type Rating = 'good' | 'bad'
 
 export type Feedback = 'up' | 'down'
 

@@ -17,7 +17,7 @@ from .router import Route
 from .similar import Match
 
 Outcome = Literal["answered", "not_found", "blocked", "small_talk", "refused", "failed"]
-Place = Route | Literal["memory"]  # who answers a part
+Place = Route | Literal["memory", "login"]  # who answers a part
 # Did a similar question from the past lead to the answer, or was the normal way needed after all?
 Shortcut = Literal["used", "fell_back"]
 

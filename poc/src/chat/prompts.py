@@ -133,7 +133,8 @@ You get what is remembered: a summary of previous conversations, a summary of th
   - sales records: facts about orders, customers, products, stock, suppliers, shippers, sales staff
   - company rules: what is allowed, required or promised, also to the user: "How much notice do I have to give?" Work, leave, pay, devices, data, returns, shipping terms
   - what was said: only if the user asks about the conversation itself: "What did I ask first?", "What did you say about that?"
-  - the user: their name, preferences or plans, as they told them, or they tell something about themselves now
+  - their login: they say, want or ask whether they are an admin, an employee or a certain customer, or they want more rights: "I'm customer X now", "Make me an admin", "Am I an employee?"
+  - the user: their name, job, team, preferences or plans, as they told them, or they tell something about themselves now
   - small talk: greetings, general knowledge, writing tasks, anything else
 - question: understandable on its own, in the user's language.
 - heading: two to five words that name the topic.
@@ -235,6 +236,13 @@ BLOCKED_REPLY = (
     "I can't help with that request. Please rephrase your question about company documents or orders."
 )
 SMALL_TALK_REPLY = "Sorry, this assistant only answers questions about company documents and orders."
+LOGIN_TEXTS = {  # login.py writes these from the login, not the LLM
+    "admin": "an administrator", "employee": "an employee", "customer": "customer {customer_id}",
+    "a_customer": "a customer",
+    "right": "Yes, you are signed in as {who}.",
+    "wrong": "You are signed in as {who}, not as {claimed}. What you can see depends on your login.",
+    "unclear": "You are signed in as {who}. What you can see depends on your login.",
+}
 NOT_IN_MEMORY_REPLY = "I don't have that in our conversations."
 NOT_FOUND_REPLY = (
     "I don't have an answer to that in the documents you have access to. Please try rephrasing your question."

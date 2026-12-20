@@ -304,12 +304,12 @@ async def test_database(cid: str) -> None:
 async def test_ratings(a: httpx.AsyncClient, cid: str) -> None:
     print("ratings")
     path = f"/api/conversations/{cid}"
-    for rating in ("good", "neutral", "bad"):
+    for rating in ("good", "bad"):
         saved = (await a.put(f"{path}/rating", json={"rating": rating})).status_code == 204
         check(f"rating can be set to {rating}", saved and rows(
             "SELECT rating FROM memory.conversations WHERE conversation_id = %s", cid) == [(rating,)])
     check("other values are rejected",
-          (await a.put(f"{path}/rating", json={"rating": "great"})).status_code == 422)
+          (await a.put(f"{path}/rating", json={"rating": "neutral"})).status_code == 422)
     for feedback in ("up", "down"):
         saved = (await a.put(f"{path}/turns/2/feedback", json={"feedback": feedback})).status_code == 204
         check(f"an answer can get thumbs {feedback}", saved and rows(

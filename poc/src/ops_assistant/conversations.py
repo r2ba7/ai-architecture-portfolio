@@ -18,7 +18,7 @@ from . import logs
 from .auth import User
 from .db import scoped_connection
 
-Rating = Literal["good", "neutral", "bad"]
+Rating = Literal["good", "bad"]
 Feedback = Literal["up", "down"]
 
 

@@ -84,7 +84,8 @@ def format_turns(turns: list[Turn]) -> str:
 class Topic(BaseModel):
     # One source per topic makes it split a message that needs two. The router has the last word,
     # except for what was said.
-    source: Literal["sales records", "company rules", "what was said", "the user", "small talk"]
+    source: Literal["sales records", "company rules", "what was said", "their login", "the user",
+                    "small talk"]
     question: str
     heading: str
 

@@ -4,13 +4,15 @@ from monitoring.track import Result, track
 
 from .state import Part, PartState, position
 
-NAMES = {"documents": "documents", "orders": "database", "memory": "memory", "other": "fixed reply"}
+NAMES = {"documents": "documents", "orders": "database", "memory": "memory", "login": "login",
+         "other": "fixed reply"}
 
 
 def show_path(part: Part) -> None:
     """From the memory, starting from a similar earlier question, or the normal way."""
     way = {
         "memory": "answer from the memory",
+        "login": "comparing with the login",
         "other": "fixed reply, nothing to look up",
     }.get(part.place) or (
         f"{NAMES[part.place]}, starting from a similar earlier question" if part.match
@@ -26,7 +28,7 @@ def describe(line: Result, part: Part, answer: PartState) -> None:
     elif answer.get("shortcut") == "fell_back":
         track("similar question", "WARNING", "did not lead to an answer, so the normal way was taken",
               **position())
-    {"documents": _documents, "orders": _database, "memory": _memory, "other": _other}[part.place](
+    {"documents": _documents, "orders": _database, "memory": _memory, "login": _other, "other": _other}[part.place](
         line, answer)
 
 

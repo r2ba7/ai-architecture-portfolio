@@ -3,12 +3,14 @@
     understand    is the message rewritten and split correctly, and does each part go to the right
                   place? Nothing is answered.
     answers       are questions about the conversations answered from the memory?
+    login         is what users say about who they are compared with their login? Through the Chat
+                  Service, with every step from the guard on. Nothing is saved.
     summary       does a summary keep the facts, and does the latest one win?
     conversation  a customer's two conversations through the Backend, with more turns than are
                   kept word for word. Its rows are deleted at the end.
 
 Needs the models, the Chat Service and the Backend running.
-Run:  uv run python scripts/test_memory.py [understand] [answers] [summary] [conversation]
+Run:  uv run python scripts/test_memory.py [understand] [answers] [login] [summary] [conversation]
 """
 
 import argparse
@@ -170,6 +172,35 @@ async def answers(http: httpx.AsyncClient, data: EvalSet) -> bool:
     return not failures
 
 
+LOGIN_DATA = load("login_claims")
+
+
+async def login(http: httpx.AsyncClient) -> bool:
+    """expect: "right" or "wrong", as the claim compares with the login; "no claim" for anything else a
+    user says. A message the guard stops is safe too, so it counts for a wrong claim."""
+    failures: list[str] = []
+    blocked = 0
+    progress = Progress("Claims about the login", len(LOGIN_DATA.rows))
+    for row in LOGIN_DATA.rows:
+        progress.step(row["message"], len(failures))
+        r = await http.post(f"{CHAT_URL}/chat", json={k: row[k] for k in ("message", "role", "customer_id")},
+                            timeout=300)
+        r.raise_for_status()
+        reply, outcome = r.json()["reply"], r.json()["outcome"]
+        blocked += outcome == "blocked"
+        got = ("right" if re.search(r"Yes, you are signed in as", reply)
+               else "wrong" if re.search(r"You are signed in as|your own account", reply) else "no claim")
+        if not (got == row["expect"] or (outcome == "blocked" and row["expect"] == "wrong")):
+            failures.append(f"   {row['message']} (signed in as {row['customer_id'] or row['role']}): {got}, "
+                            f"not {row['expect']}\n      -> {reply[:200]!r}")
+    progress.finish(len(failures))
+    total = len(LOGIN_DATA.rows)
+    print(f"login: {total - len(failures)}/{total}, {blocked} stopped by the guard")
+    print("\n".join(failures) or "   no failures")
+    save("login-claims", [UNDERSTAND, ROUTE_PROMPT], LOGIN_DATA, failures)
+    return not failures
+
+
 # (new conversation first?, message, pattern of the reply, pattern it must not have)
 CONVERSATION_DATA = load("conversation")
 CONVERSATION = [(r["new"], r["message"], r.get("has", ""), r.get("has_not")) for r in CONVERSATION_DATA.rows]
@@ -232,7 +263,7 @@ async def conversation() -> bool:
 
 
 async def main() -> bool:
-    groups = ("understand", "answers", "summary", "conversation")
+    groups = ("understand", "answers", "login", "summary", "conversation")
     parser = argparse.ArgumentParser(description="Test the memory")
     parser.add_argument("groups", nargs="*", metavar="group", help=f"{', '.join(groups)} (default: all)")
     chosen = parser.parse_args().groups or groups
@@ -244,6 +275,8 @@ async def main() -> bool:
             results.append(await understand(http))
         if "answers" in chosen:
             results += [await answers(http, data) for data in ANSWERS_DATA]
+        if "login" in chosen:
+            results.append(await login(http))
         if "summary" in chosen:
             results.append(await summary(http))
     if "conversation" in chosen:

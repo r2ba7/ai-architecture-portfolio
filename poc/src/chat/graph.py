@@ -18,6 +18,7 @@ Each part runs in a graph of its own:
                like an earlier question is a part of its own and starts from those queries.
     documents  the document agent, see document_agent.py
     memory     answers from the conversations
+    login      "I'm customer X", "Am I an admin?": code compares it with the login
     other      fixed reply
 """
 
@@ -41,6 +42,7 @@ from . import settings
 from .checks import renumber_citations
 from .clients import ServiceError, Services
 from .document_agent import DocumentAgent
+from .login import check_login, says_who
 from .memory import Remembering, Topic
 from .names import NameList
 from .prompts import BLOCKED_REPLY, SMALL_TALK_REPLY
@@ -170,13 +172,17 @@ def build_part_graph(
         reply, found = await remembering.answer(state["message"], state["memory"])
         return {"reply": reply, "outcome": "answered" if found else "not_found"}
 
+    async def login(state: PartState) -> dict[str, Any]:
+        return {"reply": check_login(state["message"], state["role"], state.get("customer_id")),
+                "outcome": "answered"}
+
     async def small_talk(state: PartState) -> dict[str, Any]:
         return {"reply": SMALL_TALK_REPLY, "outcome": "small_talk"}
 
     agent = DocumentAgent(retriever, build_llm)
     graph = StateGraph(PartState)
     for step in (
-        orders, remember, small_talk, agent.reuse_sources, agent.retrieve, agent.verify_sources, agent.rewrite,
+        orders, remember, login, small_talk, agent.reuse_sources, agent.retrieve, agent.verify_sources, agent.rewrite,
         agent.write_answer, agent.verify_answer, agent.give_up,
     ):
         graph.add_node(step.__name__, timed(step.__name__, step))
@@ -185,12 +191,12 @@ def build_part_graph(
         if state["place"] == "documents" and state.get("match"):
             return "reuse_sources"
         return {"orders": "orders", "documents": "retrieve", "memory": "remember",
-                "other": "small_talk"}[state["place"]]
+                "login": "login", "other": "small_talk"}[state["place"]]
 
     graph.add_conditional_edges(
-        START, start, ["orders", "reuse_sources", "retrieve", "remember", "small_talk"])
+        START, start, ["orders", "reuse_sources", "retrieve", "remember", "login", "small_talk"])
     graph.add_conditional_edges("reuse_sources", agent.after_reuse, ["write_answer", "retrieve"])
-    for last in ("orders", "remember", "small_talk", "give_up"):
+    for last in ("orders", "remember", "login", "small_talk", "give_up"):
         graph.add_edge(last, END)
     graph.add_edge("retrieve", "verify_sources")
     graph.add_conditional_edges(
@@ -237,6 +243,8 @@ def build_graph(
     async def choose_place(topic: Topic, state: ChatState) -> Part:
         if topic.source == "what was said":
             return Part(question=topic.question, heading=topic.heading, place="memory")
+        if topic.source == "their login" or (topic.source == "the user" and says_who(topic.question)):
+            return Part(question=topic.question, heading=topic.heading, place="login")
         part, sure = await route(topic.question, topic.heading, state)
         if topic.source == "the user" and not (sure and part.place != "other"):
             # Company data never comes from the memory: "my orders" must be looked up again, an

@@ -242,11 +242,11 @@ guard -> understand -> choose places -> answer each part -> (more than one part?
 
 1. **Guard**: PIGuard checks the message for prompt injection. If the guard is down, nothing passes.
 2. **Understand**: the LLM rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?") and splits it into topics, as many as there are. Only this step and answers from memory see the conversation; the agents get a complete question.
-3. **Choose places**: the router picks `documents`, `orders` or `other` for each topic (see below). Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
+3. **Choose places**: the router picks `documents`, `orders` or `other` for each topic (see below). A claim or question about who the user is ("I'm customer X", "Am I an admin?") goes to `login`: code (`login.py`) compares it with the login token and says who is signed in. Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
 4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
 5. **Combine**: only if there is more than one part. Code puts each answer under a heading and numbers the sources throughout. No LLM, because the answers are already checked and it could change them.
 
-`scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 51 right, median 1.7 s, max 5.4 s.
+`scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 54 right, median 1.8 s, max 5.7 s.
 
 #### Router
 
@@ -371,12 +371,12 @@ The Backend saves every finished turn, including refused, blocked and failed one
 | `logs.retrieved_passages` | passage found | rank at each search stage, became a source or not, cited or not |
 | `logs.judgements` | judged turn | rationale, pass or fail, cause |
 
-- **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, neutral, bad, or skip) when the user ends it with "New conversation" or "Log out".
+- **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, bad, or skip) when the user ends it with "New conversation" or "Log out".
 - **End of a conversation:** when the user starts a new one, logs out or closes the page. It stays stored, but can't be reopened.
 - **Memory:** with every message, the model gets a summary of the previous conversations, a summary of this one's older turns, and the latest 5 turns word for word. At turn 15 that is a summary of turns 1 to 9, and turns 10 to 14. The messages are numbered, so that the model doesn't have to guess which one was the first or the last.
 - **Answers from memory:** the model first says which message is meant, copies it, answers, and only then judges whether the memory had the answer.
 - **Summaries** are lists of short notes: facts about the user, and questions with their results. The LLM labels what is in the new turns; code keeps what matters, so an old note can't get lost by being rewritten. A new fact replaces the one it contradicts. They are written in the background, or before the next answer if one isn't ready yet, so no turn is missing.
-- **What the memory can't do:** change who the user is or what they may see. That comes only from the login token. Blocked messages are never remembered.
+- **What the memory can't do:** change who the user is or what they may see. That comes only from the login token, and what users say about it is compared with that token. Blocked messages are never remembered.
 - **Access:** row-level security limits `memory` to the signed-in user; someone else's conversation looks like one that doesn't exist. The Backend can only add to `logs`, never read it.
 - **Rebuilding a prompt:** full prompts are not stored. Each turn keeps the prompt version (a hash) and the commit, and each step its input.
 
@@ -387,7 +387,7 @@ How to read the numbers:
 - Time to first token is per LLM call. The user sees an answer only once it is checked, so what they wait is the total time.
 - Memory and reasoning tokens are counted with Qwen's own tokenizer, because llama.cpp doesn't report them.
 
-`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (108 checks). `scripts/test_memory.py` tests the memory with the real models: 92/101 answers from memory (69 before the messages were numbered), 27/32 on questions written afterwards (15 before), 10/10 summaries, and 13/13 replies in two long conversations. Most misses are "What did I ask before this?", which the model sometimes answers with all earlier questions.
+`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (107 checks). `scripts/test_memory.py` tests the memory with the real models: 92/101 answers from memory (69 before the messages were numbered), 27/32 on questions written afterwards (15 before), 10/10 summaries, and 13/13 replies in two long conversations. Claims about who the user is: 100/101. Most misses are "What did I ask before this?", which the model sometimes answers with all earlier questions.
 
 The LLM calls that run outside a turn, for summaries and document descriptions, are in `logs.background_calls`.
 
@@ -401,7 +401,10 @@ The LLM calls that run outside a turn, for summaries and document descriptions, 
 
 The judge doesn't see the thumbs when it scores, so the two can be compared. It asks Qwen directly, without the gateway's fallback, so no saved conversation leaves the computer. Blocked messages, small talk, failures and answers from memory alone are not judged.
 
+`scripts/test_judge.py` checks the judge itself, on 105 answers whose right verdict is known, with real passages and query results: 100 right. It passed 1 of 63 wrong answers and failed 4 of 42 right ones, three of them answers that say the information isn't there. It takes about 7 s per answer.
+
 To improve later (decided, not built):
+- **Fine-tune the judge with LoRA.** The training data is the users' own ratings: the question, the answer, and whether it got a thumbs up or down. No reason is needed. Each round uses the latest rated messages, 50 up and 50 down picked at random from them, so it can be repeated as new ratings come in. The adapter is used by the judge only. The 105 cases of `scripts/test_judge.py` are never trained on: they show whether the new judge is better than the old one.
 - **Train our own router.** Either fine-tune a decision model, or train a small BERT classifier (fully or with LoRA) on our own questions. It gives a class and its probabilities in one pass on the CPU, so routing never waits for Qwen. It needs about 1,000 new training questions: the 271 test questions are never used for training. Qwen stays the second opinion when it is unsure. A document on a new topic means new questions and training again, while now only the overview has to change.
 - **Choose the documents first.** With many documents, a decision model could pick the likely ones from their descriptions before the search.
 

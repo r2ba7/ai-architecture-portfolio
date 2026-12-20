@@ -12,10 +12,6 @@ const DOWN = <path d={THUMB} transform="rotate(180 12 12)" />
 
 const RATINGS: Option<Rating>[] = [
   { value: 'good', label: 'Good', icon: UP },
-  {
-    value: 'neutral', label: 'Neutral',
-    icon: <><circle cx="12" cy="12" r="10" /><path d="M8 15h8M9 9h.01M15 9h.01" /></>,
-  },
   { value: 'bad', label: 'Bad', icon: DOWN },
 ]
 
@@ -62,7 +58,7 @@ function Choice<T extends string>({ options, chosen, save }: {
   )
 }
 
-/** Asked when a conversation ends: good, neutral, bad, or skip. */
+/** Asked when a conversation ends: good, bad, or skip. */
 export function RateConversation({ conversationId, onDone, onCancel }: {
   conversationId: string
   onDone: () => void
