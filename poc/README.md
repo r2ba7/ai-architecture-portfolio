@@ -74,7 +74,7 @@ All three actors use the same backend.
   - **Cross-encoder reranker** (GPU): medium weight, heavier than the embedding model, so it needs its own scaling under many concurrent questions
   - **Embedding model:** lightest, on the CPU
   - **Guard models:** PIGuard (prompt injection) and SQLQueryShield (malicious SQL), on the CPU
-  - **Decision model:** OpenDecider-nano, routes each message to documents, orders or other, on the GPU
+  - **Decision model:** OpenDecider-nano, checks whether a customer asks about other customers' data, on the GPU
 - **Each microservice exposes an API, including a health check.** The caller checks a model service's health before calling it.
 - **Two gateways, each its own service.** They check the health of their providers and fail over, always local first. If no provider can answer, they return a clear error.
   - **LLM Gateway:** `POST /v1/chat/completions`: Qwen, then Gemini on OpenRouter
@@ -242,11 +242,29 @@ guard -> understand -> choose places -> answer each part -> (more than one part?
 
 1. **Guard**: PIGuard checks the message for prompt injection. If the guard is down, nothing passes.
 2. **Understand**: the LLM rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?") and splits it into topics, as many as there are. Only this step and answers from memory see the conversation; the agents get a complete question.
-3. **Choose places**: the decision model picks `documents`, `orders` or `other` for each topic. If it is less than 66% sure, the LLM picks instead; if the LLM is down, the decision model's choice stands. Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
+3. **Choose places**: the router picks `documents`, `orders` or `other` for each topic (see below). Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
 4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
 5. **Combine**: only if there is more than one part. Code puts each answer under a heading and numbers the sources throughout. No LLM, because the answers are already checked and it could change them.
 
 `scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 53 right, median 1.7 s, max 5.6 s.
+
+#### Router
+
+Qwen reads a short overview of what the documents and the sales database contain and answers with one letter: A, B or C. That is a single step for the model, and the probability of each letter says how sure it is. Compared on 271 labelled questions (254 in `evals/router.jsonl`, the rest in other files of `evals/`):
+
+| Router | Right | Time per question |
+|---|---|---|
+| **Qwen, one letter (GPU): used** | **259** | **0.12 s** |
+| Qwen, answer as JSON (GPU) | 256 | 0.49 s |
+| OpenDecider-nano (GPU) | 232 | 0.06 s |
+| OpenDecider-nano (GPU), and Qwen as JSON when it is less than 66% sure: used before | 252 | 0.06 s, or 0.55 s with Qwen |
+| OpenDecider-nano (CPU) | 232 | 0.36 s |
+| decider-2b, 4-bit (CPU) | 235 | 1.09 s |
+| opendecider-small, 4-bit (CPU) | 209 | 1.24 s |
+
+Each model has the better of two texts, a short one and the full overview; opendecider-small was only tested with the short one. The questions were written for this project, so expect a little less on real ones.
+
+**Decision:** Qwen is the router for now: the most right answers, and no extra model. Its weak point is that it shares one GPU with all other Qwen calls, so under load a question waits for its route. A router should be fast, so the plan is a small model trained on our own questions (see "To improve later" in 4.10).
 
 #### Questions like an earlier one
 
@@ -299,8 +317,8 @@ Known weak spot: an answer can draw too much from a related rule. Asked whether 
 
 The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from the Northwind database.
 
-1. **Plan**: sees only the names and purpose of the tables. It splits a broad question into at most 5 small ones and picks candidate tables for each. This holds for 100 tables too, because no schema is in the prompt yet.
-2. **Scope** (customers only): does the question need other customers' data? The decision model answers, and the LLM if that is less than 66% sure. If so, it is refused before any SQL is written.
+1. **Customer check** (customers only): does the question need other customers' data, or figures of the whole company? A separate LLM call answers before anything is planned. If so, it is refused.
+2. **Plan**: sees only the names and purpose of the tables. It splits a broad question into at most 5 small ones and picks candidate tables for each. This holds for 100 tables too, because no schema is in the prompt yet.
 3. **Schema**: code fetches purpose, columns, types and keys of the candidates. The agent starts with a fresh context that holds only these. A query on a table whose schema it hasn't seen is not run. `need_table` gets another table, once.
 4. **Query**: it writes SQL, reads errors and tries again.
 5. **Review**: a second LLM call with a fresh context checks every query, result and the draft. If the agent gets stuck, the validator finishes the work, and that answer is reviewed too. A rejected answer is not shown.
@@ -315,7 +333,14 @@ The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from t
 - **Long lists:** "show all my orders" gives the total and the newest 10.
 - One question runs at a time, because Qwen's context is shared.
 
-`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (384 checks), and 66 real questions with `live`. `scripts/test_scope.py` measures the scope check on 58 questions: decision model alone 53, LLM alone 56, both together 58. The wording was chosen on these questions, so expect a little less on new ones.
+`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (384 checks), and 66 real questions with `live`. `scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
+
+| Who decides | Right | Time |
+|---|---|---|
+| **A separate LLM call before the plan: used** | **276/288 (96%)** | median 0.94 s |
+| The planner, in the same call as the plan | 235/288 (82%) | no extra call |
+
+On the 34 questions that were written after its wording was chosen, the separate call gets 61 of 68 right. Every miss is a question about the company that was taken as one about the customer. No data leaks then: row-level security still returns only the customer's own rows, but their own figure is shown as if it were the company's.
 
 | Real questions | Result |
 |---|---|
@@ -357,14 +382,53 @@ How to read the numbers:
 
 `scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (85 checks). `scripts/test_memory.py` tests the memory with the real models: 8/8 answers from memory, 10/10 summaries, and 12/13 replies in two long conversations.
 
-The LLM calls that write summaries are not in the logs, because they run after the turn.
+The LLM calls that run outside a turn, for summaries and document descriptions, are in `logs.background_calls`.
 
 Not built yet: the judge, which will judge the whole question with the whole answer at the end of the day. Its table is empty.
 
 To improve later (decided, not built):
+- **Train our own router.** Either fine-tune a decision model, or train a small BERT classifier (fully or with LoRA) on our own questions. It gives a class and its probabilities in one pass on the CPU, so routing never waits for Qwen. It needs about 1,000 new training questions: the 271 test questions are never used for training. Qwen stays the second opinion when it is unsure. A document on a new topic means new questions and training again, while now only the overview has to change.
 - **Choose the documents first.** With many documents, a decision model could pick the likely ones from their descriptions before the search.
 
-### 4.11 Running it
+### 4.11 Versions of prompts, data and scores
+
+A score only means something together with the exact prompt and data it was measured on. So all three are kept in MLflow, by a service of their own (`src/prompt_tracking/`). It runs locally, and its page is http://127.0.0.1:5000.
+
+- **Prompts:** they stay in the code. Each has an ID, `<service>.<stage>.<action>`, and a changed text becomes a new version when the service starts. Every LLM call is logged with the ID and version of its prompt.
+- **Data:** every edit becomes a new version by itself, with the lines that were added and removed. Going back to an earlier content gives that version again.
+
+| Data | What a version holds | When a change is recorded |
+|---|---|---|
+| Test questions, `evals/<name>.jsonl` | every question with its expected result | when the service starts, and with every score |
+| `documents-in-use` | ID, version, file fingerprint, audience and description of each document; the PDFs of all versions stay in the object storage | also right after a document is ingested or deleted |
+| `northwind-database` | rows and a fingerprint per table, columns, descriptions and row-level security rules; not the rows themselves | also right after a setup script |
+
+- **Scores:** the test scripts save each result with the versions of the prompts and data it depends on, the Git commit and the list of misses. If one of the versions can't be found, the score isn't saved. Compare two scores only if their data versions are the same.
+
+`GET http://127.0.0.1:8010/data` and `/prompts` list the current versions. In MLflow, the history of the data is in the experiment `data-versions`.
+
+| Prompt ID | What it does |
+|---|---|
+| `chat.input.understand` | Make the message complete and split it into topics |
+| `chat.input.route` | Documents, orders or other? One letter |
+| `chat.memory.answer` | Answer from the conversations |
+| `chat.memory.summarize` | Add turns to a summary, in the background |
+| `chat.documents.verify_sources` | Do the passages answer the question? |
+| `chat.documents.rewrite` | Ask the same in other words, for a second search |
+| `chat.documents.answer` | Write the answer with quotes and citations |
+| `chat.documents.verify_answer` | Does every statement follow from the sources? |
+| `sql.scope.check` | Is a customer asking about other customers? Before the plan |
+| `sql.plan.split` | Split a question into parts and choose their tables |
+| `sql.plan.more_tables` | Find the tables the agent is missing |
+| `sql.agent.answer` | Write queries, read their results and answer |
+| `sql.agent.takeover` | Finish the work when the agent ran out of budget |
+| `sql.review.answer` | Check a draft answer with a fresh context |
+| `sql.review.refusal` | Check whether declining to answer is right |
+| `ingestion.document.describe` | Describe an uploaded document, for the admin to review |
+| `decision.scope.check` | The customer check by OpenDecider-nano. Off by default |
+| `embedding.query.prefix` | Put before every question that is embedded for a search |
+
+### 4.12 Running it
 
 After the one-time setup below, with PostgreSQL running, one command starts everything (from `poc/`):
 
@@ -389,10 +453,11 @@ Each service can also be started on its own:
 | SQL Agent Service | `uv run sql-agent-svc` | 8008 |
 | Chat Service | `uv run chat-svc` | 8005 |
 | Ingestion Service | `uv run ingestion-svc` | 8004 |
+| Prompt Tracking, with MLflow | `uv run prompt-tracking-svc` | 8010, 5000 |
 | Backend | `uv run poc` | 8000 |
 | Frontend | `npm run dev` (from `poc/src/frontend/`, after `npm install`) | 5173 |
 
-`uv run python scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks Jev on OpenRouter).
+`uv run python scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks the fallback LLM on OpenRouter).
 
 The measurement scripts print a progress bar and keep the latest status in `storage/progress.txt`.
 

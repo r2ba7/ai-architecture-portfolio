@@ -1,6 +1,6 @@
 """Decision Gateway: the single entry point to the decision models.
 
-POST /v1/decisions (typed questions, e.g. "which route does this message take?"):
+POST /v1/decisions (typed questions, e.g. "is this question about other customers?"):
 Decision Service (OpenDecider-nano) -> Jev on OpenRouter
 
 Separate from the LLM Gateway, so each can be deployed, scaled and fail on its own.

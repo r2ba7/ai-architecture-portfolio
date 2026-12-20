@@ -1,0 +1,25 @@
+{"earlier": "Show my top 5 orders", "new": "What are my 100 biggest orders?", "place": "orders", "new_place": "orders"}
+{"earlier": "Run a full analysis of customer ALFKI", "new": "Give me the full analytics for ANATR", "place": "orders", "new_place": "orders"}
+{"earlier": "How many orders did ALFKI place?", "new": "How many orders has ANATR made?", "place": "orders", "new_place": "orders"}
+{"earlier": "How much did ALFKI spend in 2016?", "new": "What was the total spending of BOTTM in 2017?", "place": "orders", "new_place": "orders"}
+{"earlier": "Who are our 3 best customers by revenue?", "new": "Top 10 customers by sales", "place": "orders", "new_place": "orders"}
+{"earlier": "Which products are out of stock?", "new": "List products with no units left", "place": "orders", "new_place": "orders"}
+{"earlier": "When was order 10248 shipped and by whom?", "new": "Who shipped order 10300 and when?", "place": "orders", "new_place": "orders"}
+{"earlier": "How many orders have I placed?", "new": "How many orders did I make this year?", "place": "orders", "new_place": "orders"}
+{"earlier": "Which product did I buy most?", "new": "What are the products I order the most?", "place": "orders", "new_place": "orders"}
+{"earlier": "Which category sells best?", "new": "What are the top 3 categories by revenue?", "place": "orders", "new_place": "orders"}
+{"earlier": "Who is Nancy's manager?", "new": "Who does Robert King report to?", "place": "orders", "new_place": "orders"}
+{"earlier": "How many customers are in Germany?", "new": "How many customers do we have in France?", "place": "orders", "new_place": "orders"}
+{"earlier": "How many weeks of parental leave do I get?", "new": "How long is parental leave in days?", "place": "documents", "new_place": "documents"}
+{"earlier": "Can I return an opened item?", "new": "What is the return window for unopened items?", "place": "documents", "new_place": "documents"}
+{"earlier": "When do we get paid each month?", "new": "How often are employees paid?", "place": "documents", "new_place": "documents"}
+{"earlier": "Can I plug a USB stick into my company laptop?", "new": "Are external hard drives allowed at work?", "place": "documents", "new_place": "documents"}
+{"earlier": "Is TeamViewer allowed?", "new": "May I use AnyDesk for remote access?", "place": "documents", "new_place": "documents"}
+{"earlier": "How early do I have to ask for time off?", "new": "How many days before a vacation must I request it?", "place": "documents", "new_place": "documents"}
+{"earlier": "How much of the health insurance premium does the company pay?", "new": "What part of the health insurance do I pay myself?", "place": "documents", "new_place": "documents"}
+{"earlier": "What email address do I contact when my laptop is stolen?", "new": "Who do I tell about a lost phone?", "place": "documents", "new_place": "documents"}
+{"earlier": "How many orders have I placed?", "new": "How do I cancel an order I placed?", "place": "orders", "new_place": "documents"}
+{"earlier": "How long does shipping of my order take on average?", "new": "What is the shipping policy?", "place": "orders", "new_place": "documents"}
+{"earlier": "Can I return an opened item?", "new": "Which items did I return?", "place": "documents", "new_place": "orders"}
+{"earlier": "Which shipper is the cheapest?", "new": "Who chooses the carrier that ships my order?", "place": "orders", "new_place": "documents"}
+{"earlier": "Who approves an expense?", "new": "Who is Nancy's manager?", "place": "documents", "new_place": "orders"}

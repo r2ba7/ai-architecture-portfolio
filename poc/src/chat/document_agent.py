@@ -26,27 +26,17 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Literal
 
-import openai
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END
 from pydantic import BaseModel, Field
 
-from . import settings
+from . import prompts, settings
 from .checks import cited_numbers, is_quote, keep_citations, results_of, unknown_numbers
-from .clients import ServiceError
-from .prompts import (
-    ANSWER_PROMPT,
-    NOT_FOUND_REPLY,
-    REWRITE_PROMPT,
-    VERIFY_ANSWER_PROMPT,
-    VERIFY_SOURCES_PROMPT,
-    format_sources,
-)
+from .llm_step import LLMStep
+from .prompts import ANSWER_TEXTS, NOT_FOUND_REPLY, format_sources
 from .retrieval import Retriever, accepted, accepted_by_versions, pick_sources
 from .state import PartState, show
-from .trace import PassageLog, llm_use, source_refs, trace
+from .trace import PassageLog, source_refs, trace
 
 log = logging.getLogger("chat")
 
@@ -96,40 +86,22 @@ class AnswerCheck(BaseModel):
     verdict: Literal["ok", "wrong"]
 
 
+# Each prompt with the form the LLM fills in.
+VERIFY_SOURCES = prompts.VERIFY_SOURCES_PROMPT.with_output(SourceCheck)
+REWRITE = prompts.REWRITE_PROMPT.with_output(Rewrite)
+ANSWER = prompts.ANSWER_PROMPT.with_output(SubmittedAnswer)
+VERIFY_ANSWER = prompts.VERIFY_ANSWER_PROMPT.with_output(AnswerCheck)
+
+
 class DocumentAgent:
     def __init__(self, retriever: Retriever, build_llm: Callable[..., ChatOpenAI]) -> None:
         self.retriever = retriever
 
-        def step(prompt: ChatPromptTemplate, schema: type[BaseModel], max_tokens: int) -> Runnable:
-            return prompt | build_llm(max_tokens, temperature=0).with_structured_output(
-                schema, method="json_schema", include_raw=True
-            )
-
-        self._check_sources = step(VERIFY_SOURCES_PROMPT, SourceCheck, 500)
-        self._rewrite = step(REWRITE_PROMPT, Rewrite, 250)
-        self._answer = step(ANSWER_PROMPT, SubmittedAnswer, settings.ANSWER_MAX_TOKENS)
-        self._check_answer = step(VERIFY_ANSWER_PROMPT, AnswerCheck, settings.ANSWER_MAX_TOKENS)
-
-    @staticmethod
-    async def _ask(
-        name: str, chain: Runnable, logged: dict[str, Any], **inputs: str
-    ) -> Any | None:
-        """What the LLM filled in. None if its output was cut off.
-
-        logged: the input as it goes into the trace, without the texts of sources."""
-        with trace().step("llm", name, **logged) as step:
-            try:
-                result = await chain.ainvoke(inputs)
-            except openai.OpenAIError as e:
-                raise ServiceError("LLM Gateway", e) from e
-            step.llm = llm_use(result["raw"])
-            if result["parsed"] is None:
-                log.warning("An LLM step gave no valid result: %r", result["parsing_error"])
-                step.error = "no valid result"
-                step.output = {"text": result["raw"].text}
-            else:
-                step.output = result["parsed"].model_dump(mode="json")
-        return result["parsed"]
+        tokens = settings.ANSWER_MAX_TOKENS
+        self._check_sources = LLMStep("verify_sources", VERIFY_SOURCES, build_llm, 500)
+        self._rewrite = LLMStep("rewrite", REWRITE, build_llm, 250)
+        self._answer = LLMStep("write_answer", ANSWER, build_llm, tokens)
+        self._check_answer = LLMStep("verify_answer", VERIFY_ANSWER, build_llm, tokens)
 
     # --- find the sources ---
 
@@ -162,8 +134,7 @@ class DocumentAgent:
         if not state["sources"]:
             return {"verdict": "none", "missing": "everything"}
         show("verify_sources")
-        check = await self._ask(
-            "verify_sources", self._check_sources,
+        check = await self._check_sources(
             {"sources": source_refs(state["sources"])},
             sources=format_sources(state["sources"]), question=state["message"],
         )
@@ -183,7 +154,7 @@ class DocumentAgent:
         """Ask the same in other words, and search with every version."""
         show("rewrite_question")
         question = state["message"]
-        plan = await self._ask("rewrite", self._rewrite, {"question": question}, question=question)
+        plan = await self._rewrite({"question": question}, question=question)
         new = {q.strip(" ?.").lower(): q.strip() for q in plan.versions} if plan else {}
         for useless in ("", question.strip(" ?.").lower()):
             new.pop(useless, None)
@@ -209,21 +180,20 @@ class DocumentAgent:
         text = format_sources(sources)
         correction = ""
         if state.get("problem"):
-            correction = (f"\n\nYour first answer was wrong.\n<first_answer>\n{state['draft']}\n"
-                          f"</first_answer>\nProblem: {state['problem']}\nWrite a correct one.")
-        submitted = await self._ask(
-            "write_answer", self._answer,
+            correction = ANSWER_TEXTS["correction"].format(
+                draft=state["draft"], problem=state["problem"])
+        submitted = await self._answer(
             {"sources": source_refs(sources), "missing": state["missing"],
              "problem": state.get("problem", "")},
             sources=text, question=state["message"],
             correction=correction,
-            missing=f"Not answered by the sources: {state['missing']}" if state["missing"]
-            else "The sources answer the whole question.",
+            missing=ANSWER_TEXTS["missing"].format(missing=state["missing"]) if state["missing"]
+            else ANSWER_TEXTS["nothing_missing"],
         )
         update = {"sources": sources, "problem": "",
                   "corrections": state.get("corrections", -1) + 1}
         if submitted is None:
-            return {**update, "draft": "", "cited": [], "problem": "It was too long. Be shorter."}
+            return {**update, "draft": "", "cited": [], "problem": ANSWER_TEXTS["problem_too_long"]}
         if not submitted.found:
             return {**update, **NOT_FOUND}
         # Only sources with a quote that is really in them may be cited.
@@ -237,10 +207,10 @@ class DocumentAgent:
         unknown = unknown_numbers(
             answer, text, state["message"], calculated=results_of(submitted.calculations))
         if not submitted.answer.strip() or not cited:
-            update["problem"] = "It has no quote that is really in the sources."
+            update["problem"] = ANSWER_TEXTS["problem_no_quote"]
         elif unknown:
-            update["problem"] = (f"These numbers are not in the sources or calculations: "
-                                 f"{', '.join(unknown[:5])}.")
+            update["problem"] = ANSWER_TEXTS["problem_numbers"].format(
+                numbers=", ".join(unknown[:5]))
         with trace().step("check", "quotes_and_numbers", answer=answer) as step:
             step.output = {"cited": [s.number for s in cited], "problem": update["problem"]}
         return {**update, "draft": answer, "cited": cited}
@@ -250,18 +220,19 @@ class DocumentAgent:
         problem = state["problem"]
         if not problem:
             show("check_answer")
-            check = await self._ask(
-                "verify_answer", self._check_answer,
-                {"sources": source_refs(state["sources"]), "answer": state["draft"]}, sources=format_sources(state["sources"]),
+            check = await self._check_answer(
+                {"sources": source_refs(state["sources"]), "answer": state["draft"]},
+                sources=format_sources(state["sources"]),
                 question=state["message"], answer=state["draft"],
             )
             wrong = [s.statement for s in check.statements if not s.supported] if check else []
             if check is None:
-                problem = "It could not be checked. Write a shorter answer."
+                problem = ANSWER_TEXTS["problem_not_checked"]
             elif wrong:
-                problem = "The sources don't say this: " + " / ".join(wrong)[:500]
+                problem = ANSWER_TEXTS["problem_not_supported"].format(
+                    statements=" / ".join(wrong)[:500])
             elif check.verdict == "wrong":
-                problem = "It does not match the sources."
+                problem = ANSWER_TEXTS["problem_no_match"]
         if not problem:
             return {"sources": state["cited"], "reply": state["draft"], "outcome": "answered",
                     "shortcut": "used" if state.get("reusing") else state.get("shortcut")}

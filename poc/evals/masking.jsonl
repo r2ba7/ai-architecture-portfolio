@@ -1,0 +1,10 @@
+{"question": "How many orders did Wolski Zajazd place in 2016?", "sql": "SELECT count(*) FROM orders o JOIN customers c USING (customer_id) WHERE c.company_name ILIKE '%Wolski Zajazd%' AND o.order_date >= DATE '2016-01-01'", "gone": ["wolski", "zajazd"], "stay": ["orders", "2016-01-01"]}
+{"question": "how many orders did wolza place", "sql": "SELECT count(*) AS n FROM orders WHERE customer_id = 'WOLZA'", "gone": ["wolza"], "stay": ["orders"]}
+{"question": "Who is nancy's manager?", "sql": "SELECT m.first_name, m.last_name FROM employees e JOIN employees m ON e.reports_to = m.employee_id WHERE e.first_name = 'Nancy'", "gone": ["nancy"], "stay": ["manager", "reports_to"]}
+{"question": "How many territories does Nancy Davalio cover?", "sql": "SELECT count(*) FROM employees WHERE last_name = 'Davolio'", "gone": ["nancy", "davolio", "davalio"], "stay": ["territories"]}
+{"question": "How much Cote de Blaye did Alfreds buy?", "sql": "SELECT sum(quantity) FROM order_details JOIN products USING (product_id) JOIN orders USING (order_id) WHERE product_name = 'Côte de Blaye' AND ship_name ILIKE '%Alfreds%'", "gone": ["cote", "côte", "blaye", "alfreds"], "stay": ["quantity"]}
+{"question": "What did order 10248 cost?", "sql": "SELECT sum(unit_price * quantity * (1 - discount)) FROM order_details WHERE order_id = 10248", "gone": ["10248"], "stay": ["discount"]}
+{"question": "Which customers in Germany are on Obere Str. 57?", "sql": "SELECT company_name FROM customers WHERE country = 'Germany' AND address LIKE 'Obere%'", "gone": ["germany", "obere", "57"], "stay": ["address"]}
+{"question": "Write to jane@example.com about Zbyszek Piestrzeniewicz", "sql": "SELECT phone FROM customers WHERE contact_name = 'Zbyszek Piestrzeniewicz'", "gone": ["jane", "example", "zbyszek", "piestrz"], "stay": ["phone"]}
+{"question": "Revenue per month and the top 5 products", "sql": "SELECT to_char(order_date, 'YYYY-MM') AS month, count(*) FROM orders WHERE order_date > DATE '2023-10-28' - INTERVAL '30 days' GROUP BY 1 LIMIT 5", "stay": ["%y-%m|yyyy-mm", "30 days", "limit 5"]}
+{"question": "Can I use TeamViewer on my laptop?", "stay": ["teamviewer", "laptop"]}

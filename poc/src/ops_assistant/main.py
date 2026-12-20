@@ -8,6 +8,7 @@ from . import background
 from .db import pool
 from .langfuse import langfuse
 from .monitor import monitor
+from .prompt_versions import versions
 from .routes import auth, chat, conversations, documents
 
 
@@ -16,6 +17,7 @@ async def lifespan(app: FastAPI):
     await pool.open()
     langfuse.start()
     monitor.start()
+    await versions.refresh()
     yield
     await background.stop()
     await monitor.stop()

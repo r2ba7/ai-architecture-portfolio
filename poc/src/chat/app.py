@@ -97,6 +97,7 @@ class SummarizeIn(BaseModel):
 
 class SummarizeOut(BaseModel):
     summary: str | None  # None: no valid one, keep the old one
+    trace: TraceOut  # for monitoring
 
 
 class LearnIn(BaseModel):
@@ -219,9 +220,10 @@ async def chat_stream(request: Request, body: ChatIn) -> StreamingResponse:
 async def summarize(request: Request, body: SummarizeIn) -> SummarizeOut:
     """Add turns to a summary. The Backend stores it."""
     remembering: Remembering = request.app.state.remembering
+    recorded = start_trace()
     try:
-        return SummarizeOut(
-            summary=await remembering.summarize(body.summary, body.newer, body.turns))
+        summary = await remembering.summarize(body.summary, body.newer, body.turns)
+        return SummarizeOut(summary=summary, trace=recorded.finish(cited=[]))
     except ServiceError as e:
         raise HTTPException(503, unavailable(e)) from e
 
@@ -272,7 +274,6 @@ async def health(request: Request) -> dict:
     results = await check_all({
         "guard_service": lambda: services.health(settings.GUARD_URL),
         "llm_gateway": lambda: services.health(settings.GATEWAY_URL),
-        "decision_gateway": lambda: services.health(settings.DECISION_GATEWAY_URL),
         "sql_agent": lambda: services.health(settings.SQL_AGENT_URL),
         "embedding_service": lambda: services.health(settings.EMBEDDING_URL),
         "reranker_service": lambda: services.health(settings.RERANKER_URL),

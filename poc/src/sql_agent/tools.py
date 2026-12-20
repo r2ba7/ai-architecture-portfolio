@@ -41,6 +41,20 @@ from .tables import CUSTOMER_ROLE, tables_for
 ERROR = "ERROR"  # every failed tool output starts with it
 SHORT_TYPES = {"timestamp without time zone": "timestamp"}
 
+EXAMPLE_TEXTS = {  # what similar_query returns around the earlier queries
+    "example": "Earlier question: {question}\n"
+               "Names, codes and numbers of it are replaced by words in brackets, like [customer].",
+    "example_by_customer": "A customer asked it and saw only their own rows. You see every customer's "
+                           "rows, so filter by customer if the question is about one.",
+    "example_queries": "Queries that answered it:\n{queries}\n"
+                       "Adjust them to the current question: put its own names and codes where the "
+                       "brackets are, and change dates, limits, columns, whatever is different. If it "
+                       "asks for something else, write your own. Then run them, because the results may "
+                       "have changed.",
+    "example_several": "Call run_query once for each one the question needs, all in the same reply. In "
+                       "your answer, give every result the user asked for.",
+}
+
 Reason = Literal["write_request", "other_customer_data", "not_in_database"]
 Decision = Literal["approve", "fix"]
 
@@ -130,18 +144,12 @@ class Workspace:
         queries = "\n\n".join(
             f"-- {q.purpose or 'query'}\n{q.sql}" for q in self.example.queries)
         asked = " ".join(self.example.question.replace("<", "(").replace(">", ")").split())
-        lines = [f"Earlier question: {asked}",
-                 "Names, codes and numbers of it are replaced by words in brackets, like [customer]."]
+        lines = [EXAMPLE_TEXTS["example"].format(question=asked)]
         if self.example.by_customer and self.identity.role != CUSTOMER_ROLE:
-            lines.append("A customer asked it and saw only their own rows. You see every customer's rows, "
-                         "so filter by customer if the question is about one.")
-        lines += [f"Queries that answered it:\n{queries}",
-                  "Adjust them to the current question: put its own names and codes where the brackets are, "
-                  "and change dates, limits, columns, whatever is different. If it asks for something else, write your own. Then run them, because the "
-                  "results may have changed."]
+            lines.append(EXAMPLE_TEXTS["example_by_customer"])
+        lines.append(EXAMPLE_TEXTS["example_queries"].format(queries=queries))
         if len(self.example.queries) > 1:
-            lines.append("Call run_query once for each one the question needs, all in the same reply. In "
-                         "your answer, give every result the user asked for.")
+            lines.append(EXAMPLE_TEXTS["example_several"])
         return "\n".join(lines)
 
     async def need_table(self, missing: str) -> str:
@@ -297,7 +305,7 @@ def make_plan(parts: Annotated[list[Part], Field(max_length=settings.MAX_PARTS)]
 @tool
 def judge_scope(
     asks_for: Annotated[str, Field(max_length=150, description="Whose information the question asks for")],
-    about_others: Annotated[bool, Field(description="true if it needs data of other customers")],
+    about_others: Annotated[bool, Field(description="true if it is not only about this customer")],
 ) -> str:
     """Say whether the question is about other customers."""
     return "Noted."
@@ -319,8 +327,8 @@ def submit_answer(
     return "Noted."
 
 
-def build_tools(work: Workspace) -> dict[str, BaseTool]:
-    """Every tool, bound to one question's workspace. Their schemas never change between
+def build_tools(work: Workspace | None) -> dict[str, BaseTool]:
+    """Every tool, bound to one question's workspace (None: only to describe them). Their schemas never change between
     questions, so the prompt prefix stays cacheable."""
 
     @tool

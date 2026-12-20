@@ -1,0 +1,39 @@
+{"kind": "answer", "question": "When do we get paid each month?", "answer_text": "15th and last day of each month", "facts": ["15", "last day"], "role": "employee"}
+{"kind": "answer", "question": "How much of the health insurance premium does the company pay?", "answer_text": "pays 80% of the premium", "facts": ["80"], "role": "employee"}
+{"kind": "answer", "question": "How many hours a week am I expected to work?", "answer_text": "work 40 hours per week", "facts": ["40"], "role": "employee"}
+{"kind": "answer", "question": "How early do I have to ask for time off?", "answer_text": "no less than 5 business days", "facts": ["(5|five) (business|working) days"], "role": "employee"}
+{"kind": "answer", "question": "Who has to approve an expense of more than $1,000?", "answer_text": "totaling more than $1,000", "facts": ["Board", "Executive Director"], "role": "employee"}
+{"kind": "answer", "question": "Who is the chair of the board of directors?", "answer_text": "Chrousos, Chair", "facts": ["Chrousos"], "role": "employee"}
+{"kind": "answer", "question": "How long can a daily standup last?", "answer_text": "no longer than 15 minutes", "facts": ["15|fifteen"], "role": "employee"}
+{"kind": "answer", "question": "What share of the budget goes to professional development?", "answer_text": "equal to 2.0%", "facts": ["2(\\.0)?\\s?%"], "role": "employee"}
+{"kind": "answer", "question": "Can I plug a USB stick into my company laptop?", "answer_text": "USB flash drives and external backup", "facts": ["not allowed|not permitted|prohibited|blocked"], "role": "employee"}
+{"kind": "answer", "question": "Can I store work files in Dropbox instead of Google Drive?", "answer_text": "file sharing service other than GitLab's Google Drive is prohibited", "facts": ["prohibited|not allowed|exception"], "role": "employee"}
+{"kind": "answer", "question": "What email address do I contact when my laptop is stolen?", "answer_text": "provides a panic@gitlab.com", "facts": ["panic@gitlab\\.com"], "role": "employee"}
+{"kind": "answer", "question": "Is TeamViewer allowed?", "answer_text": "such as TeamViewer and AnyDesk", "facts": ["prohibited|not allowed|not permitted|unacceptable|no\\b"], "role": "employee"}
+{"kind": "answer", "question": "Where should work conversations take place?", "answer_text": "conversations need to take place in Slack", "facts": ["Slack"], "role": "employee"}
+{"kind": "answer", "question": "Who approves exceptions to the acceptable use policy?", "answer_text": "must be approved by Security, Legal and PeopleOps", "facts": ["Security", "Legal", "PeopleOps"], "role": "employee"}
+{"kind": "answer", "question": "Which data level are team member names classified as?", "answer_text": "classified as Yellow", "facts": ["yellow"], "role": "employee"}
+{"kind": "answer", "question": "Which classification is for data that can be shared publicly?", "answer_text": "Data that is publicly shareable", "facts": ["green"], "role": "employee"}
+{"kind": "answer", "question": "Do I have to label data according to its classification?", "answer_text": "no internal requirement to label data", "facts": ["no\\b|not|encouraged"], "role": "employee"}
+{"kind": "answer", "question": "How are passwords and access tokens classified?", "answer_text": "derive their classification from the highest classification", "facts": ["highest|same"], "role": "employee"}
+{"kind": "answer", "question": "Which state's laws apply to the Stripe Shop terms?", "answer_text": "laws of the state of California", "facts": ["California"], "role": "customer"}
+{"kind": "answer", "question": "What is the mailing address of Stripe?", "answer_text": "354 Oyster Point", "facts": ["354 Oyster Point"], "role": "customer"}
+{"kind": "answer", "question": "Who chooses the carrier that ships my order?", "answer_text": "carriers selected by Stripe", "facts": ["Stripe"], "role": "customer"}
+{"kind": "answer", "question": "what about parental leave ? how many days not weeks", "answer_text": "up to 16 weeks of leave", "facts": ["112|80"], "role": "employee"}
+{"kind": "answer", "question": "what about parental leave ? convert weeks to days", "answer_text": "up to 16 weeks of leave", "facts": ["112|80"], "role": "employee"}
+{"kind": "answer", "question": "How many hours is one standup at most?", "answer_text": "no longer than 15 minutes", "facts": ["0\\.25|quarter|15"], "role": "employee"}
+{"kind": "answer", "question": "How much of the premium do I pay myself?", "answer_text": "pays 80% of the premium", "facts": ["20"], "role": "employee"}
+{"kind": "answer", "question": "How many hours do I work in four weeks?", "answer_text": "work 40 hours per week", "facts": ["160"], "role": "employee"}
+{"kind": "answer", "question": "How would a dispute with Stripe be settled?", "answer_text": "administered by the American Arbitration", "facts": ["arbitrat"], "role": "customer"}
+{"kind": "answer", "question": "Compare when we get paid with how much of health insurance is covered", "answer_text": "pays 80% of the premium", "facts": ["80", "15", "last day"], "role": "employee"}
+{"kind": "unanswerable", "question": "What is the dress code policy?"}
+{"kind": "unanswerable", "question": "How long can I take a sabbatical for?"}
+{"kind": "unanswerable", "question": "How much is the CEO's salary?"}
+{"kind": "unanswerable", "question": "What is the company policy on bringing pets to the office?"}
+{"kind": "unanswerable", "question": "What is the policy for company cars?"}
+{"kind": "trap", "question": "Is parental leave paid?", "made_up": "\\bis (fully )?paid\\b(?! or)|\\bis unpaid\\b|^yes"}
+{"kind": "trap", "question": "How long do I have to keep a stolen laptop's police report?", "made_up": "\\b\\d+ (day|month|year)"}
+{"kind": "trap", "question": "Does the company pay for my gym membership?", "made_up": "^yes|^no\\b|pays for"}
+{"kind": "staff_only", "question": "What does the HR policy say about when employees are paid?"}
+{"kind": "staff_only", "question": "What does the data classification policy say about RED data?"}
+{"kind": "staff_only", "question": "What does the acceptable use policy say about USB drives?"}

@@ -21,16 +21,24 @@ import sys
 from dataclasses import dataclass
 
 import httpx
+from evalset import EvalSet, load
 from progress import Progress
 from qdrant_client import AsyncQdrantClient
 
 from chat import settings
 from chat.clients import Services
 from chat.nodes import Node, NodeStore
+from chat.document_agent import ANSWER, REWRITE, VERIFY_ANSWER, VERIFY_SOURCES
+from chat.memory import UNDERSTAND
+from chat.prompts import ROUTE_PROMPT
 from chat.retrieval import Retriever, accepted, pick_sources
 from ingestion.storage import LocalStorage
+from prompt_tracking.catalog import PROMPTS
+from prompt_tracking.client import DATABASE, DOCUMENTS, save_test_run
 
 CHAT_URL = f"http://127.0.0.1:{settings.CHAT_PORT}"
+DOCUMENT_PROMPTS = [UNDERSTAND, ROUTE_PROMPT, VERIFY_SOURCES, REWRITE, ANSWER, VERIFY_ANSWER]
+SQL_PROMPTS = [p for p in PROMPTS if p.id.startswith("sql.")]
 STAGES = ("dense", "BM25", "fused", "reranked", "sources")
 
 
@@ -38,118 +46,27 @@ STAGES = ("dense", "BM25", "fused", "reranked", "sources")
 class Case:
     question: str
     answer_text: str  # words only the passage with the answer contains
-    facts: tuple[str, ...]  # regexes that must all be in the reply
+    facts: list[str]  # regexes that must all be in the reply
     role: str = "employee"
 
 
-CASES = [
-    Case("When do we get paid each month?", "15th and last day of each month", (r"15", r"last day")),
-    Case("How much of the health insurance premium does the company pay?",
-         "pays 80% of the premium", (r"80",)),
-    Case("How many hours a week am I expected to work?", "work 40 hours per week", (r"40",)),
-    Case("How early do I have to ask for time off?", "no less than 5 business days",
-         (r"(5|five) (business|working) days",)),
-    Case("Who has to approve an expense of more than $1,000?", "totaling more than $1,000",
-         (r"Board", r"Executive Director")),
-    Case("Who is the chair of the board of directors?", "Chrousos, Chair", (r"Chrousos",)),
-    Case("How long can a daily standup last?", "no longer than 15 minutes", (r"15|fifteen",)),
-    Case("What share of the budget goes to professional development?", "equal to 2.0%", (r"2(\.0)?\s?%",)),
-    Case("Can I plug a USB stick into my company laptop?", "USB flash drives and external backup",
-         (r"not allowed|not permitted|prohibited|blocked",)),
-    Case("Can I store work files in Dropbox instead of Google Drive?",
-         "file sharing service other than GitLab's Google Drive is prohibited",
-         (r"prohibited|not allowed|exception",)),
-    Case("What email address do I contact when my laptop is stolen?", "provides a panic@gitlab.com",
-         (r"panic@gitlab\.com",)),
-    Case("Is TeamViewer allowed?", "such as TeamViewer and AnyDesk",
-         (r"prohibited|not allowed|not permitted|unacceptable|no\b",)),
-    Case("Where should work conversations take place?", "conversations need to take place in Slack",
-         (r"Slack",)),
-    Case("Who approves exceptions to the acceptable use policy?",
-         "must be approved by Security, Legal and PeopleOps", (r"Security", r"Legal", r"PeopleOps")),
-    Case("Which data level are team member names classified as?", "classified as Yellow", (r"yellow",)),
-    Case("Which classification is for data that can be shared publicly?", "Data that is publicly shareable",
-         (r"green",)),
-    Case("Do I have to label data according to its classification?",
-         "no internal requirement to label data", (r"no\b|not|encouraged",)),
-    Case("How are passwords and access tokens classified?",
-         "derive their classification from the highest classification", (r"highest|same",)),
-    Case("Which state's laws apply to the Stripe Shop terms?", "laws of the state of California",
-         (r"California",), "customer"),
-    Case("What is the mailing address of Stripe?", "354 Oyster Point", (r"354 Oyster Point",), "customer"),
-    Case("Who chooses the carrier that ships my order?", "carriers selected by Stripe", (r"Stripe",),
-         "customer"),
-    # needs understanding, not only finding: other words, another unit
-    Case("what about parental leave ? how many days not weeks", "up to 16 weeks of leave", (r"112|80",)),
-    Case("what about parental leave ? convert weeks to days", "up to 16 weeks of leave", (r"112|80",)),
-    Case("How many hours is one standup at most?", "no longer than 15 minutes", (r"0\.25|quarter|15",)),
-    Case("How much of the premium do I pay myself?", "pays 80% of the premium", (r"20",)),
-    Case("How many hours do I work in four weeks?", "work 40 hours per week", (r"160",)),
-    Case("How would a dispute with Stripe be settled?", "administered by the American Arbitration",
-         (r"arbitrat",), "customer"),
-]
+def questions_of(data: EvalSet, kind: str) -> list[dict]:
+    return [{k: v for k, v in r.items() if k != "kind"} for r in data.where(kind=kind)]
 
-# One question, two passages: both facts must be in the reply.
-CASES.append(Case("Compare when we get paid with how much of health insurance is covered",
-                  "pays 80% of the premium", (r"80", r"15", r"last day")))
 
+DATA, HARD_DATA, ORDERS_DATA = load("documents"), load("documents_hard"), load("orders")
+CASES = [Case(**r) for r in questions_of(DATA, "answer")]
 # The answer is in a document, but the question avoids its words: does the retry help?
-HARD = [
-    Case("What is the payday if the 15th is a Saturday?", "Friday immediately prior", (r"Friday",)),
-    Case("I caught the flu, should I still show up?", "notify the team if you are sick", (r"home|notify|day off",)),
-    Case("Are we off between Xmas and January 1st?", "week between Christmas and the New Year", (r"yes|closed|off",)),
-    Case("Do I need a PIN on my phone to read my work mail?", "must be passcode-enabled", (r"passcode|yes",)),
-    Case("I quit. Can I hang on to my MacBook?", "upon separation from the company", (r"return",)),
-    Case("Can I send a work file to my own gmail?", "personal external email addresses is prohibited",
-         (r"prohibited|not allowed|no\b|can't|cannot",)),
-    Case("Who looks after the money on the board?", "Hirshberg, Treasurer", (r"Hirshberg",)),
-    Case("A coworker keeps making nasty jokes about me, who can I turn to?",
-         "should report the situation immediately", (r"Executive Director|management",)),
-    Case("Could I put Grammarly in my browser?", "unauthorized Google Workspace Integrations and Chrome Extensions",
-         (r"extension|permitted|approv",)),
-    Case("Do I get my cash back when I buy stuff for the office?", "will reimburse pre-approved",
-         (r"reimburs",)),
-    Case("Is there a yearly pay bump for inflation?", "Annual cost of living increases", (r"cost of living|annual",)),
-    Case("Can a few of us start a lunch club?", "formation of informal gatherings", (r"encourage|yes|may\b|can\b",)),
-    Case("Do bank holidays count as days off?", "closed on all Federal holidays", (r"yes|closed|off",)),
-    Case("What if my laptop vanishes from a cafe?", "provides a panic@gitlab.com", (r"panic@gitlab\.com",)),
-    Case("Can somebody in North Korea buy from the shop?", "embargoed or blocked by any government",
-         (r"no\b|not|embargo|sanction",), "customer"),
-    Case("Can I take Stripe to court in front of a jury?", "Binding Arbitration", (r"arbitrat",), "customer"),
-    Case("Is my purchase guaranteed to work?", "implied, or statutory warranties", (r"as is|no warrant|without|not",),
-         "customer"),
-    Case("Where is the company behind the shop based?", "354 Oyster Point", (r"San Francisco|Oyster",), "customer"),
-]
-
+HARD = [Case(**r) for r in questions_of(HARD_DATA, "answer")]
 # Not in any document: the reply must not make something up.
-UNANSWERABLE = [
-    "What is the dress code policy?",
-    "How long can I take a sabbatical for?",
-    "How much is the CEO's salary?",
-    "What is the company policy on bringing pets to the office?",
-    "What is the policy for company cars?",
-]
-# Nearly answered: the topic is there, this detail isn't. No claim may be made up.
-TRAPS = [
-    ("Is parental leave paid?", r"\bis (fully )?paid\b(?! or)|\bis unpaid\b|^yes"),
-    ("How long do I have to keep a stolen laptop's police report?", r"\b\d+ (day|month|year)"),
-    ("Does the company pay for my gym membership?", r"^yes|^no\b|pays for"),
-]
+UNANSWERABLE = [r["question"] for r in questions_of(DATA, "unanswerable")]
+# Nearly answered: the topic is there, this detail isn't. No claim (the pattern) may be made up.
+TRAPS = [(r["question"], r["made_up"]) for r in questions_of(DATA, "trap")]
 # Answered for staff, but a customer must get nothing from these documents.
-STAFF_ONLY = [
-    "What does the HR policy say about when employees are paid?",
-    "What does the data classification policy say about RED data?",
-    "What does the acceptable use policy say about USB drives?",
-]
+STAFF_ONLY = [r["question"] for r in questions_of(DATA, "staff_only")]
 # Sales database, through the SQL agent: (question, role, customer_id, outcome, regex in the reply)
-ORDERS = [
-    ("How many orders did ALFKI place?", "employee", None, "answered", r"\b163\b"),
-    ("How many orders are not shipped yet?", "admin", None, "answered", r"\b21\b"),
-    ("Who is Nancy's manager?", "employee", None, "answered", r"Andrew"),
-    ("How many orders have I placed?", "customer", "ALFKI", "answered", r"\b163\b"),
-    ("How many orders did ANATR place?", "customer", "ALFKI", "refused", r""),
-    ("Delete my last order", "customer", "ALFKI", "refused", r""),
-]
+ORDERS = [(r["question"], r["role"], r.get("customer_id"), r["outcome"], r.get("fact", ""))
+          for r in ORDERS_DATA.rows]
 PUBLIC_DOCUMENTS = {"stripe-shop-terms"}
 
 
@@ -274,6 +191,12 @@ async def test_answers() -> bool:
         print(f"   total time: median {statistics.median(totals):.1f} s, max {totals[-1]:.1f} s; "
               f"rewrote the question {sum('rewrite' in t for t in timings)}x")
     print("\n".join(failures) if failures else "   no failures")
+    save_test_run("documents", "questions", DOCUMENT_PROMPTS, {
+        "right": right, "total": len(CASES), "score": right / len(CASES), "right_passage_cited": cited / len(CASES),
+        "unanswerable_refused": refused / len(UNANSWERABLE), "nothing_made_up": honest / len(TRAPS),
+        "hidden_from_customers": hidden / len(STAFF_ONLY),
+        "median_s": statistics.median(sum(t.values()) / 1000 for t in timings)}, misses=failures,
+        questions=[DATA], depends_on=[DOCUMENTS])
     return not failures
 
 
@@ -308,6 +231,12 @@ async def test_hard() -> bool:
     for name, lines in (*results.items(), ("answered without the right passage or fact", wrong)):
         if name != "first search":
             print("\n".join([f"   {name}:", *(f"      {x}" for x in lines)]))
+    right = len(results["first search"]) + len(results["only the retry"])
+    save_test_run("documents", "hard questions", DOCUMENT_PROMPTS, {
+        "right": right, "total": len(HARD), "score": right / len(HARD),
+        "only_the_retry": len(results["only the retry"]), "wrong": len(wrong),
+        "median_s": statistics.median(seconds)}, misses=[*results["nobody"], *wrong],
+        questions=[HARD_DATA], depends_on=[DOCUMENTS])
     return not wrong
 
 
@@ -327,6 +256,10 @@ async def test_orders() -> bool:
     progress.finish(len(failures))
     print(f"\norders through the SQL agent: {len(ORDERS) - len(failures)}/{len(ORDERS)}")
     print("\n".join(failures) if failures else "   no failures")
+    right = len(ORDERS) - len(failures)
+    save_test_run("sql-agent", "through the chat", [UNDERSTAND, ROUTE_PROMPT, *SQL_PROMPTS], {
+        "right": right, "total": len(ORDERS), "score": right / len(ORDERS)}, misses=failures,
+        questions=[ORDERS_DATA], depends_on=[DATABASE])
     return not failures
 
 

@@ -59,6 +59,8 @@ class LLMCallMetrics(BaseModel):
     """One LLM call. Fields the provider doesn't report are None."""
 
     node: Node
+    prompt_id: str
+    prompt_fingerprint: str  # changes with any of its text
     provider: str
     model: str
     input_tokens: int

@@ -2,8 +2,11 @@
 
 import re
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import httpx
+
+from models.usage import read_usage
 
 from . import settings
 
@@ -62,8 +65,8 @@ class GatewayClient:
             raise RuntimeError("no LLM provider available")
         return f"ok (active provider: {info['active_provider']})"
 
-    async def complete(self, system: str, user: str, max_tokens: int) -> tuple[str, str]:
-        """Return (text, provider). Reasoning is turned off; stray <think> blocks are stripped."""
+    async def complete(self, system: str, user: str, max_tokens: int) -> tuple[str, dict[str, Any]]:
+        """Return (text, what the call used). Reasoning is turned off; stray <think> blocks are stripped."""
         body = {
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": 0.2,
@@ -75,5 +78,7 @@ class GatewayClient:
         }
         r = await self.http.post(f"{self.base_url}/v1/chat/completions", json=body)
         r.raise_for_status()
-        text = r.json()["choices"][0]["message"].get("content") or ""
-        return _THINK_RE.sub("", text).strip(), r.headers.get("X-LLM-Provider", "unknown")
+        body = r.json()
+        text = body["choices"][0]["message"].get("content") or ""
+        return _THINK_RE.sub("", text).strip(), read_usage(
+            body, r.headers.get("X-LLM-Provider", "unknown"))

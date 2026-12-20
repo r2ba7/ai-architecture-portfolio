@@ -29,10 +29,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from pydantic import ValidationError
 
+from prompt_tracking.prompt import Prompt
+
 from . import prompts, settings
 from .grounding import ungrounded_numbers
 from .hooks import AgentHook, emit
 from .llm import GatewayChat, call_llm
+from .prompts import RETRY_TEXTS, REVIEWER_HAD_SAID
 from .schemas import LLMCallMetrics, Node, Stage, Status, Step, Verdict
 from .tables import CUSTOMER_ROLE
 from .tools import AGENT_TOOLS, ERROR, REVIEW_TOOLS, TAKEOVER_TOOLS, Workspace, render
@@ -118,7 +121,7 @@ def estimate_tokens(text: str) -> int:
 
 
 async def invoke(
-    run: RunContext, node: Node, messages: list[BaseMessage], tools: list[BaseTool],
+    run: RunContext, node: Node, prompt: Prompt, messages: list[BaseMessage], tools: list[BaseTool],
     max_tokens: int, config: RunnableConfig, **options: bool,
 ) -> AIMessage | None:
     """One LLM call with metrics. None means the question's time is up."""
@@ -127,7 +130,7 @@ async def invoke(
     try:
         async with asyncio.timeout(run.time_left):
             message, metrics = await call_llm(
-                run.llm, messages, tools, node=node,
+                run.llm, messages, tools, node=node, prompt=prompt,
                 max_tokens=max_tokens, config=config, **options)
     except TimeoutError:
         return None
@@ -197,7 +200,7 @@ async def agent(state: State, runtime: Run, config: RunnableConfig) -> State:
         return {"messages": messages, "problem": "no tokens left"}
 
     run.on_stage("fix_answer" if state.get("revised") else stage_of(run.work))
-    message = await invoke(run, "agent", messages, run.pick(AGENT_TOOLS),
+    message = await invoke(run, "agent", prompts.AGENT, messages, run.pick(AGENT_TOOLS),
                            min(max_output_tokens(run.work), room), config)
     if message is None:
         return {"messages": messages, "problem": "no time left"}
@@ -241,16 +244,12 @@ def check(state: State, runtime: Run) -> State:
     nudged = state.get("nudged", [])
     missing = ungrounded_numbers(state["draft"], run.work.successes, run.given)
     if not run.work.successes:
-        kind, text = "no_query", (
-            "You have not run a successful query, so there is nothing to base an answer on. "
-            "Call run_query, or cannot_answer if the question can't be answered.")
+        kind, text = "no_query", RETRY_TEXTS["retry_no_query"]
     elif not state["draft"]:
-        kind, text = "empty", "Your reply was empty. Write the answer for the user."
+        kind, text = "empty", RETRY_TEXTS["retry_empty"]
     elif missing:
-        kind, text = "numbers", (
-            f"These numbers are not in any query result: {', '.join(missing[:8])}. Copy numbers "
-            "exactly from the results, or compute them with run_query. Then write only the answer for "
-            "the user, who can't see this check.")
+        kind, text = "numbers", RETRY_TEXTS["retry_numbers"].format(
+            numbers=", ".join(missing[:8]))
     else:
         return {"problem": ""}
     if kind not in nudged:
@@ -276,7 +275,7 @@ async def review(state: State, runtime: Run, config: RunnableConfig) -> State:
     messages = [SystemMessage(prompts.system_prompt(prompt, run.work, run.today)), HumanMessage(text)]
     # If reasoning uses up the output tokens, ask again for the bare verdict.
     for thinking in (settings.ENABLE_THINKING, False):
-        message = await invoke(run, "validator", messages, run.pick(REVIEW_TOOLS),
+        message = await invoke(run, "validator", prompt, messages, run.pick(REVIEW_TOOLS),
                                settings.MAX_OUTPUT_TOKENS,
                                config, must_call_tool=True, thinking=thinking)
         if message is None:
@@ -293,9 +292,7 @@ async def review(state: State, runtime: Run, config: RunnableConfig) -> State:
 def _rejected(state: State, run: RunContext, feedback: str) -> State:
     if state.get("revised") or state.get("took_over"):
         return {"verdict": "rejected", "feedback": feedback, "done": True}
-    text = (f"A reviewer checked your work and found a problem: {feedback[:500]}\n"
-            "Fix it: run a corrected query if needed. Then write only the final answer for the "
-            "user, who can't see this check, so don't mention it.")
+    text = RETRY_TEXTS["retry_reviewer"].format(feedback=feedback[:500])
     run.work.queries_left = settings.REVISION_QUERIES
     return {
         "verdict": "rejected", "feedback": feedback, "revised": True, "done": False,
@@ -314,7 +311,7 @@ async def takeover(state: State, runtime: Run, config: RunnableConfig) -> State:
         run.work.queries_left = settings.VALIDATOR_QUERIES
         problem = state.get("problem", "")
         if state.get("feedback"):
-            problem += f". A reviewer had said: {state['feedback'][:300]}"
+            problem += REVIEWER_HAD_SAID.format(feedback=state["feedback"][:300])
         messages = [
             SystemMessage(prompts.system_prompt(prompts.TAKEOVER, run.work, run.today)),
             HumanMessage(prompts.handoff(run.question, run.work, state.get("draft", ""), problem)),
@@ -323,7 +320,8 @@ async def takeover(state: State, runtime: Run, config: RunnableConfig) -> State:
     # The last step must produce the answer, without spending tokens on reasoning.
     last = left <= 1
     names = ("submit_answer", "cannot_answer") if last else TAKEOVER_TOOLS
-    message = await invoke(run, "validator", messages, run.pick(names), settings.MAX_OUTPUT_TOKENS, config,
+    message = await invoke(run, "validator", prompts.TAKEOVER, messages, run.pick(names),
+                           settings.MAX_OUTPUT_TOKENS, config,
                            must_call_tool=True, thinking=settings.ENABLE_THINKING and not last)
     update: State = {"took_over": True, "draft": "", "refusal": "", "takeover_messages": messages}
     if message is None:

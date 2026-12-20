@@ -14,27 +14,16 @@ The Backend stores the memory and sends it with every message:
 Who the user is and what they may see never comes from here, only from the login token.
 """
 
-import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Self
+from typing import Literal, Self
 
-import openai
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from .clients import ServiceError
-from .prompts import (
-    MEMORY_ANSWER_PROMPT,
-    NOT_IN_MEMORY_REPLY,
-    SUMMARY_PROMPT,
-    UNDERSTAND_PROMPT,
-)
-from .trace import llm_use, trace
-
-log = logging.getLogger("chat")
+from . import prompts
+from .llm_step import LLMStep
+from .prompts import MEMORY_TEXTS, NOT_IN_MEMORY_REPLY, TURN_TEXTS
 
 MAX_TURN_CHARS = 1500  # of a message or an answer; a long list would push out everything else
 MAX_USER_NOTES = 20
@@ -57,11 +46,10 @@ class Memory(BaseModel):
         return not (self.previous or self.earlier or self.turns)
 
     def as_text(self) -> str:
-        return (
-            f"<previous_conversations>\n{self.previous or 'none'}\n</previous_conversations>\n"
-            f"<earlier_in_this_conversation>\n{self.earlier or 'nothing'}\n</earlier_in_this_conversation>\n"
-            f"<latest_turns>\n{format_turns(self.turns) or 'none, this is the first message'}\n</latest_turns>"
-        )
+        return MEMORY_TEXTS["memory"].format(
+            previous=self.previous or MEMORY_TEXTS["no_previous"],
+            earlier=self.earlier or MEMORY_TEXTS["no_earlier"],
+            turns=format_turns(self.turns) or MEMORY_TEXTS["no_turns"])
 
 
 def _short(text: str) -> str:
@@ -69,7 +57,8 @@ def _short(text: str) -> str:
 
 
 def format_turns(turns: list[Turn]) -> str:
-    return "\n\n".join(f"User: {_short(t.message)}\nAssistant: {_short(t.answer)}" for t in turns)
+    return "\n\n".join(TURN_TEXTS["turn"].format(
+        message=_short(t.message), answer=_short(t.answer)) for t in turns)
 
 
 # What the LLM fills in. The limits only stop a runaway output.
@@ -111,6 +100,12 @@ class NewTurns(BaseModel):
 
     questions: list[AskedQuestion] = Field(max_length=15)
     facts: list[UserFact] = Field(max_length=10)
+
+
+# Each prompt with the form the LLM fills in.
+UNDERSTAND = prompts.UNDERSTAND_PROMPT.with_output(Understood)
+MEMORY_ANSWER = prompts.MEMORY_ANSWER_PROMPT.with_output(MemoryAnswer)
+SUMMARIZE = prompts.SUMMARY_PROMPT.with_output(NewTurns)
 
 
 @dataclass
@@ -156,35 +151,13 @@ def _join(old: list[str], new: list[str], limit: int) -> list[str]:
 
 class Remembering:
     def __init__(self, build_llm: Callable[..., ChatOpenAI]) -> None:
-        def step(prompt: ChatPromptTemplate, schema: type[BaseModel], max_tokens: int) -> Runnable:
-            return prompt | build_llm(max_tokens, temperature=0).with_structured_output(
-                schema, method="json_schema", include_raw=True)
-
-        self._understand = step(UNDERSTAND_PROMPT, Understood, 900)
-        self._answer = step(MEMORY_ANSWER_PROMPT, MemoryAnswer, 400)
-        self._summarize = step(SUMMARY_PROMPT, NewTurns, 1200)
-
-    @staticmethod
-    async def _ask(name: str, chain: Runnable, logged: dict[str, Any], **inputs: str) -> Any | None:
-        """What the LLM filled in. None if its output was cut off."""
-        with trace().step("llm", name, **logged) as step:
-            try:
-                result = await chain.ainvoke(inputs)
-            except openai.OpenAIError as e:
-                raise ServiceError("LLM Gateway", e) from e
-            step.llm = llm_use(result["raw"])
-            if result["parsed"] is None:
-                log.warning("%s gave no valid result: %r", name, result["parsing_error"])
-                step.error = "no valid result"
-                step.output = {"text": result["raw"].text}
-            else:
-                step.output = result["parsed"].model_dump(mode="json")
-        return result["parsed"]
+        self._understand = LLMStep("understand", UNDERSTAND, build_llm, 900)
+        self._answer = LLMStep("answer_from_memory", MEMORY_ANSWER, build_llm, 400)
+        self._summarize = LLMStep("summarize", SUMMARIZE, build_llm, 1200)
 
     async def understand(self, message: str, memory: Memory) -> list[Topic]:
         """The message as complete questions, one per topic. If that fails, the message itself."""
-        understood = await self._ask(
-            "understand", self._understand,
+        understood = await self._understand(
             {"previous": memory.previous, "earlier": memory.earlier, "turns": len(memory.turns)},
             memory=memory.as_text(), message=message)
         topics = [t for t in understood.topics if t.question.strip()] if understood else []
@@ -192,8 +165,8 @@ class Remembering:
 
     async def answer(self, question: str, memory: Memory) -> tuple[str, bool]:
         """(reply, whether the memory had the answer)."""
-        result = await self._ask(
-            "answer_from_memory", self._answer, {"question": question},
+        result = await self._answer(
+            {"question": question},
             memory=memory.as_text(), question=question)
         if result is None or result.kind == "not in the memory" or not result.answer.strip():
             return NOT_IN_MEMORY_REPLY, False
@@ -205,12 +178,13 @@ class Remembering:
         notes, later = Notes.parse(summary), Notes.parse(newer)
         notes.discuss(later.discussed)
         # The later facts go through the LLM: they may replace older ones.
-        told = [Turn(message=f"About me: {fact}", answer="Noted.") for fact in later.about_the_user]
+        told = [Turn(message=TURN_TEXTS["fact_as_turn"].format(fact=fact),
+                     answer=TURN_TEXTS["fact_answer"]) for fact in later.about_the_user]
         if not told and not turns:
             return notes.as_text()
         known = "\n".join(f"{i}. {n}" for i, n in enumerate(notes.about_the_user, start=1))
-        new = await self._ask("summarize", self._summarize, {}, facts=known or "none yet",
-                              turns=format_turns([*told, *turns]))
+        new = await self._summarize({}, facts=known or TURN_TEXTS["no_facts"],
+                                    turns=format_turns([*told, *turns]))
         if new is None:
             return None
         notes.add(new)

@@ -17,6 +17,7 @@ Generates SQL_AGENT_DB_PASSWORD into .env if it is missing.
 Run:  uv run python scripts/setup_sql_agent_role.py
 """
 
+import asyncio
 import os
 import secrets
 import sys
@@ -26,6 +27,7 @@ import psycopg
 from dotenv import load_dotenv
 from psycopg import sql
 
+from prompt_tracking.client import DATABASE, data_changed
 from sql_agent.tables import STAFF_TABLES as NORTHWIND_TABLES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -270,6 +272,7 @@ def main() -> None:
             conn.execute(sql.SQL("GRANT EXECUTE ON {} TO PUBLIC").format(SET_CONFIG))
             conn.commit()
             sys.exit(f"Backend check failed, so the set_config() revoke was undone: {e}")
+    asyncio.run(data_changed(DATABASE))
     print("Done.")
 
 

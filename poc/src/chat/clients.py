@@ -5,7 +5,6 @@ from collections.abc import Callable
 
 import httpx
 
-from models.routes import Route, read_route, route_request
 from sql_agent.schemas import AskOut, Example
 
 from . import settings
@@ -36,14 +35,6 @@ class Services:
         r = await self._post("Guard Service", f"{settings.GUARD_URL}/input", {"text": message})
         verdict = r.json()
         return verdict["safe"], verdict["score"]
-
-    async def route(self, message: str) -> tuple[Route, float, str]:
-        """(route, probability, provider that decided)."""
-        r = await self._post(
-            "Decision Gateway", f"{settings.DECISION_GATEWAY_URL}/v1/decisions", route_request(message)
-        )
-        route, probability = read_route(r.json())
-        return route, probability, r.headers.get("X-LLM-Provider", "unknown")
 
     async def embed_query(self, text: str) -> list[float]:
         r = await self._post(

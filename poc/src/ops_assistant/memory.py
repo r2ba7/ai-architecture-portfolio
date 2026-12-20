@@ -20,7 +20,7 @@ from uuid import UUID
 
 import httpx
 
-from . import background
+from . import background, background_calls
 from .auth import User
 from .config import settings
 from .db import scoped_connection
@@ -114,7 +114,10 @@ async def _summarize(summary: str, newer: str, turns: list[dict[str, str]]) -> s
     async with httpx.AsyncClient(base_url=settings.chat_url, timeout=settings.summary_timeout_s) as http:
         r = await http.post("/summarize", json={"summary": summary, "newer": newer, "turns": turns})
         r.raise_for_status()
-        return r.json()["summary"]
+        result = r.json()
+    await background_calls.record(
+        "summarize", result["trace"]["steps"], result["trace"]["started_at"])
+    return result["summary"]
 
 
 async def _summarize_earlier(user: User, conversation_id: UUID) -> None:

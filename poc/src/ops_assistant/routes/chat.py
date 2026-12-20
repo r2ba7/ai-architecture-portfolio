@@ -33,6 +33,7 @@ from ..auth import User, current_user
 from ..config import settings
 from ..langfuse import langfuse
 from ..monitor import Usage, monitor
+from ..prompt_versions import add_versions
 
 log = logging.getLogger("uvicorn.error")
 # What the turn itself keeps of the answer; everything else is in its logs.
@@ -112,6 +113,7 @@ async def save(
     raises: the user gets the answer even if it can't be saved."""
     trace = event.get("trace")  # missing if the Chat Service could not be reached
     steps = trace["steps"] if trace else []
+    add_versions([s["llm"] for s in steps])
     if event["type"] == "done":
         answer = event["reply"]
         metadata = {k: event[k] for k in METADATA}

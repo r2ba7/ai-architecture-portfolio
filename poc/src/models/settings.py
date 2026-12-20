@@ -38,7 +38,8 @@ QWEN_MODEL_NAME = os.getenv("QWEN_MODEL_NAME", "qwen3.5-4b")
 QWEN_PORT = int(os.getenv("QWEN_PORT", "8080"))
 QWEN_URL = os.getenv("QWEN_URL", f"http://127.0.0.1:{QWEN_PORT}")
 QWEN_GPU_LAYERS = os.getenv("QWEN_GPU_LAYERS", "99")  # 0 = CPU only
-QWEN_DEVICE = os.getenv("QWEN_DEVICE", "Vulkan1")  # llama-server --list-devices
+# Part of the GPU's name in llama-server --list-devices. Not its number: that can change.
+QWEN_DEVICE = os.getenv("QWEN_DEVICE", "NVIDIA")
 QWEN_CTX_SIZE = os.getenv("QWEN_CTX_SIZE", "8192")
 
 # Fallback: OpenRouter

@@ -36,7 +36,10 @@ SQL_GUARD_TIMEOUT_S = float(os.getenv("SQL_GUARD_TIMEOUT_S", "15"))
 DECISION_GATEWAY_URL = os.getenv(
     "DECISION_GATEWAY_URL", f"http://127.0.0.1:{os.getenv('DECISION_GATEWAY_PORT', '8009')}")
 DECISION_TIMEOUT_S = float(os.getenv("DECISION_TIMEOUT_S", "15"))
-# Is a customer asking about other customers? Below this the LLM decides instead.
+# Is a customer asking about other customers? The LLM says so. True: ask the decision model
+# instead (it needs the Decision Service and the Decision Gateway), and the LLM if that is less sure
+# than SCOPE_MIN_PROBABILITY.
+SCOPE_BY_DECISION_MODEL = os.getenv("SCOPE_BY_DECISION_MODEL", "false").lower() == "true"
 SCOPE_MIN_PROBABILITY = float(os.getenv("SCOPE_MIN_PROBABILITY", "0.66"))
 
 # LLM

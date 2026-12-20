@@ -20,6 +20,8 @@ from typing import Any
 import pymupdf
 from fastapi import HTTPException, status
 
+from prompt_tracking.client import DOCUMENTS, data_changed
+
 from . import settings
 from .chunking import chunk_document, index_nodes
 from .clients import EmbeddingClient, GatewayClient
@@ -195,7 +197,7 @@ class IngestionPipeline:
             self.uploads.step(upload_id, 5)
             parsed = normalize_document(parsed)
             self.uploads.step(upload_id, 6)
-            description, provider = await generate_description(self.gateway, parsed)
+            description, call = await generate_description(self.gateway, parsed)
         except Exception:
             await self.storage.delete_prefix(prefix)
             raise
@@ -210,11 +212,11 @@ class IngestionPipeline:
             page_count=page_count, heading_source=parsed.heading_source,
             version_info=parsed.version_info, content_hash=content_hash,
             current_version=live.version if live else None, next_version=next_version,
-            llm_provider=provider, forced=unchanged,
+            llm_provider=call.provider, llm_call=call, forced=unchanged,
         )
         await put_json(self.storage, f"{prefix}/parsed.json", parsed.to_dict())
         await put_json(self.storage, f"{prefix}/preview.json",
-                       {**preview.model_dump(), "uploaded_by": uploaded_by})
+                       {**preview.model_dump(exclude={"llm_call"}), "uploaded_by": uploaded_by})
         return preview
 
     # --- step 2: ingest --------------------------------------------------------------
@@ -310,6 +312,7 @@ class IngestionPipeline:
             await self.vectors.delete_document(document_id, keep_version=version)
             log.info("Done %s v%d: %d chunks (superseded v%s)", document_id, version,
                      len(chunks.chunks), previous)
+            await data_changed(DOCUMENTS)
         except Exception as e:
             log.exception("Ingestion of %s v%d failed", document_id, version)
             await self.repo.set_status(document_id, version, "failed", f"{type(e).__name__}: {e}"[:500])
@@ -337,6 +340,7 @@ class IngestionPipeline:
         require_healthy({k: v for k, v in (await self.health()).items() if k in ("postgres", "vector_db")})
         await self.vectors.delete_document(document_id)
         await self.repo.mark_deleted(document_id)
+        await data_changed(DOCUMENTS)
         return await self.get_document(document_id)
 
     async def wait_for_jobs(self) -> None:

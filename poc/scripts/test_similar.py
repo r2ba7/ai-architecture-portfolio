@@ -22,13 +22,19 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 import httpx
+from evalset import load
 from progress import Progress
 from qdrant_client import AsyncQdrantClient
 
 from chat import settings
 from chat.clients import ServiceError, Services
+from chat.graph import llm_builder
 from chat.names import Names
+from chat.prompts import ROUTE_PROMPT
+from chat.router import Router
 from chat.similar import Answered, SectionRef, SimilarQuestions, without_names
+from prompt_tracking.catalog import PROMPTS
+from prompt_tracking.client import DATABASE, DOCUMENTS, save_test_run
 from sql_agent.schemas import ExampleQuery
 
 CHAT_URL = f"http://127.0.0.1:{settings.CHAT_PORT}"
@@ -36,38 +42,12 @@ COLLECTION = "answered_questions_test"
 QUERY = [ExampleQuery(purpose="q", sql="SELECT count(*) FROM orders")]
 SECTION = [SectionRef(document_id="d", version=1, node_id=str(uuid4()))]
 
-# (earlier question, similar new one, where both belong)
-PAIRS = [
-    ("Show my top 5 orders", "What are my 100 biggest orders?", "orders"),
-    ("Run a full analysis of customer ALFKI", "Give me the full analytics for ANATR", "orders"),
-    ("How many orders did ALFKI place?", "How many orders has ANATR made?", "orders"),
-    ("How much did ALFKI spend in 2016?", "What was the total spending of BOTTM in 2017?", "orders"),
-    ("Who are our 3 best customers by revenue?", "Top 10 customers by sales", "orders"),
-    ("Which products are out of stock?", "List products with no units left", "orders"),
-    ("When was order 10248 shipped and by whom?", "Who shipped order 10300 and when?", "orders"),
-    ("How many orders have I placed?", "How many orders did I make this year?", "orders"),
-    ("Which product did I buy most?", "What are the products I order the most?", "orders"),
-    ("Which category sells best?", "What are the top 3 categories by revenue?", "orders"),
-    ("Who is Nancy's manager?", "Who does Robert King report to?", "orders"),
-    ("How many customers are in Germany?", "How many customers do we have in France?", "orders"),
-    ("How many weeks of parental leave do I get?", "How long is parental leave in days?", "documents"),
-    ("Can I return an opened item?", "What is the return window for unopened items?", "documents"),
-    ("When do we get paid each month?", "How often are employees paid?", "documents"),
-    ("Can I plug a USB stick into my company laptop?", "Are external hard drives allowed at work?", "documents"),
-    ("Is TeamViewer allowed?", "May I use AnyDesk for remote access?", "documents"),
-    ("How early do I have to ask for time off?", "How many days before a vacation must I request it?", "documents"),
-    ("How much of the health insurance premium does the company pay?",
-     "What part of the health insurance do I pay myself?", "documents"),
-    ("What email address do I contact when my laptop is stolen?", "Who do I tell about a lost phone?", "documents"),
-]
-# Look alike, but belong somewhere else: the sure decision model must overrule the match.
-OTHER_PLACE = [
-    ("How many orders have I placed?", "How do I cancel an order I placed?", "orders", "documents"),
-    ("How long does shipping of my order take on average?", "What is the shipping policy?", "orders", "documents"),
-    ("Can I return an opened item?", "Which items did I return?", "documents", "orders"),
-    ("Which shipper is the cheapest?", "Who chooses the carrier that ships my order?", "orders", "documents"),
-    ("Who approves an expense?", "Who is Nancy's manager?", "documents", "orders"),
-]
+DATA, MASKING_DATA, SPEED_DATA = load("similar"), load("masking"), load("similar_speed")
+# (earlier question, similar new one, where each belongs)
+ALL_PAIRS = [(r["earlier"], r["new"], r["place"], r["new_place"]) for r in DATA.rows]
+PAIRS = [(a, b, place) for a, b, place, new_place in ALL_PAIRS if place == new_place]
+# Look alike, but belong somewhere else: a sure router must overrule the match.
+OTHER_PLACE = [p for p in ALL_PAIRS if p[2] != p[3]]
 
 
 async def matching() -> bool:
@@ -76,7 +56,7 @@ async def matching() -> bool:
     times: list[float] = []
     async with httpx.AsyncClient(timeout=60) as http:
         qdrant, services = AsyncQdrantClient(url=settings.QDRANT_URL), Services(http)
-        similar = SimilarQuestions(qdrant, services, COLLECTION)
+        similar, router = SimilarQuestions(qdrant, services, COLLECTION), Router(llm_builder(http))
         progress = Progress("Matching", 2 * len(PAIRS) + len(OTHER_PLACE))
         cases = [(a, b, place, place) for a, b, place in PAIRS]
         cases += [(b, a, place, place) for a, b, place in PAIRS]
@@ -88,11 +68,10 @@ async def matching() -> bool:
                 Answered(question=old, place=place, queries=QUERY if place == "orders" else [],
                          sections=SECTION if place == "documents" else [])])
             start = time.perf_counter()
-            (chosen, probability, _), match = await asyncio.gather(
-                services.route(new), similar.find(new, "employee"))
+            choice, match = await asyncio.gather(
+                router.route(new), similar.find(new, "employee"))
             times.append((time.perf_counter() - start) * 1000)
-            overruled = (match and match.place != chosen
-                         and probability >= settings.ROUTE_MIN_PROBABILITY)
+            overruled = match and choice.sure and match.place != choice.place
             if i < len(cases):
                 found += bool(match and not overruled)
                 if not match or overruled:
@@ -104,36 +83,19 @@ async def matching() -> bool:
         await qdrant.close()
     progress.finish(wrong)
     print(f"matching: {found}/{len(cases)} similar questions matched, {len(OTHER_PLACE) - wrong}/"
-          f"{len(OTHER_PLACE)} look-alikes kept out of the wrong place; search and decision model "
+          f"{len(OTHER_PLACE)} look-alikes kept out of the wrong place; search and router "
           f"together median {statistics.median(times):.0f} ms")
     print("\n".join(failures) or "   no failures")
+    right, total = found + len(OTHER_PLACE) - wrong, len(cases) + len(OTHER_PLACE)
+    save_test_run("similar-questions", "matching", [ROUTE_PROMPT], {
+        "right": right, "total": total, "score": right / total, "matched": found / len(cases),
+        "look_alikes_kept_out": 1 - wrong / len(OTHER_PLACE), "median_s": statistics.median(times) / 1000},
+        misses=failures, questions=[DATA])
     return not failures
 
 
 # (question, its query, words that must not be stored, words that must stay)
-STORED = [
-    ("How many orders did Wolski Zajazd place in 2016?",
-     "SELECT count(*) FROM orders o JOIN customers c USING (customer_id) WHERE c.company_name ILIKE '%Wolski Zajazd%' "
-     "AND o.order_date >= DATE '2016-01-01'", ["wolski", "zajazd"], ["orders", "2016-01-01"]),
-    ("how many orders did wolza place", "SELECT count(*) AS n FROM orders WHERE customer_id = 'WOLZA'", ["wolza"], ["orders"]),
-    ("Who is nancy's manager?",
-     "SELECT m.first_name, m.last_name FROM employees e JOIN employees m ON e.reports_to = m.employee_id "
-     "WHERE e.first_name = 'Nancy'", ["nancy"], ["manager", "reports_to"]),
-    ("How many territories does Nancy Davalio cover?",
-     "SELECT count(*) FROM employees WHERE last_name = 'Davolio'", ["nancy", "davolio", "davalio"], ["territories"]),
-    ("How much Cote de Blaye did Alfreds buy?",
-     "SELECT sum(quantity) FROM order_details JOIN products USING (product_id) JOIN orders USING (order_id) "
-     "WHERE product_name = 'Côte de Blaye' AND ship_name ILIKE '%Alfreds%'", ["cote", "côte", "blaye", "alfreds"], ["quantity"]),
-    ("What did order 10248 cost?",
-     "SELECT sum(unit_price * quantity * (1 - discount)) FROM order_details WHERE order_id = 10248", ["10248"], ["discount"]),
-    ("Which customers in Germany are on Obere Str. 57?",
-     "SELECT company_name FROM customers WHERE country = 'Germany' AND address LIKE 'Obere%'", ["germany", "obere", "57"], ["address"]),
-    ("Write to jane@example.com about Zbyszek Piestrzeniewicz",
-     "SELECT phone FROM customers WHERE contact_name = 'Zbyszek Piestrzeniewicz'", ["jane", "example", "zbyszek", "piestrz"], ["phone"]),
-    ("Revenue per month and the top 5 products", "SELECT to_char(order_date, 'YYYY-MM') AS month, count(*) FROM orders "
-     "WHERE order_date > DATE '2023-10-28' - INTERVAL '30 days' GROUP BY 1 LIMIT 5", [], ["%y-%m|yyyy-mm", "30 days", "limit 5"]),
-    ("Can I use TeamViewer on my laptop?", None, [], ["teamviewer", "laptop"]),
-]
+STORED = [(r["question"], r.get("sql", ""), r.get("gone", []), r.get("stay", [])) for r in MASKING_DATA.rows]
 
 
 async def names() -> bool:
@@ -159,6 +121,10 @@ async def names() -> bool:
     progress.finish(len(failures))
     print(f"names: {len(STORED) + 1 - len(failures)}/{len(STORED) + 1}")
     print("\n".join(failures) or "   no failures")
+    right = len(STORED) + 1 - len(failures)
+    save_test_run("similar-questions", "names taken out", [], {
+        "right": right, "total": len(STORED) + 1, "score": right / (len(STORED) + 1)}, misses=failures,
+        questions=[MASKING_DATA], depends_on=[DATABASE])
     return not failures
 
 
@@ -233,22 +199,7 @@ class Case:
 
 
 CUSTOMERS = (("customer", "ALFKI"), ("customer", "WOLZA"))
-CASES = [
-    Case("How many orders did ALFKI place?", "How many orders has WOLZA made?", r"\b177\b"),
-    Case("How many orders have I placed?", "How many orders did I place so far?", r"\b177\b", CUSTOMERS),
-    Case("How many orders have I placed?", "How many orders did WOLZA place?", r"\b177\b",
-         (("customer", "ALFKI"), ("employee", None))),
-    Case("Show the 3 orders of ALFKI with the highest freight", "Show the 2 orders of WOLZA with the highest freight",
-         r"(?i)order"),
-    Case("Who are our 3 best customers by revenue?", "Who are our 5 best customers by revenue?", r"(?s)(\n.*){4}"),
-    Case("Run a full analysis of customer ALFKI", "Run a full analysis of customer WOLZA", r"(?s)\b177\b"),
-    Case("How many weeks of parental leave do I get?", "How long is parental leave in days?", r"\b(112|80)\b"),
-    Case("When do we get paid each month?", "How often are employees paid?", r"(?i)15|twice|semi"),
-    Case("How much of the health insurance premium does the company pay?",
-         "What part of the health insurance premium do I pay myself?", r"\b20\s?%"),
-    Case("How early do I have to ask for time off?", "How many days before a vacation must I request it?",
-         r"(?i)\b(5|five)\b"),
-]
+CASES = [Case(r["first"], r["second"], r["has"], tuple(tuple(who) for who in r["roles"])) for r in SPEED_DATA.rows]
 
 
 async def speed(match: str = "") -> bool:
@@ -292,6 +243,14 @@ async def speed(match: str = "") -> bool:
                 failures.append(f"   another customer's code is in the result: {case.second}")
     progress.finish(len(failures))
     used = [(b, a) for b, a, shortcut in rows if shortcut == "used"]
+    if not match:  # a few chosen questions are no score
+        wrong = len({f.splitlines()[0].split(": ", 1)[1].split(" (")[0] for f in failures})
+        save_test_run("similar-questions", "speed", [p for p in PROMPTS if p.id.startswith(("chat.", "sql."))], {
+            "right": len(cases) - wrong, "total": len(cases), "score": 1 - wrong / len(cases),
+            "shortcut_used": len(used) / len(cases),
+            "median_s_without": statistics.median(b for b, _, _ in rows),
+            "median_s_with": statistics.median(a for _, a, _ in rows)},
+            misses=failures, questions=[SPEED_DATA], depends_on=[DOCUMENTS, DATABASE])
     print(f"speed: shortcut used {len(used)}/{len(cases)}")
     if used:
         print(f"   median {statistics.median(b for b, _ in used):.1f} s without, "

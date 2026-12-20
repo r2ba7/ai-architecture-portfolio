@@ -26,6 +26,7 @@ from pathlib import Path
 from chat import settings as chat_settings
 from ingestion import settings as ingestion_settings
 from models import settings as model_settings
+from prompt_tracking import settings as prompt_settings
 from sql_agent import settings as sql_agent_settings
 from vectordb.serve import QDRANT_PORT
 
@@ -66,6 +67,8 @@ def services() -> list[list[Service]]:
     return [
         [
             Service("qdrant", int(QDRANT_PORT), python("vectordb.serve:run"), "/healthz"),
+            Service("prompt-tracking", prompt_settings.PROMPT_TRACKING_PORT,
+                    python("prompt_tracking.app:run")),
             Service("embedding", model_settings.EMBEDDING_PORT, python("models.embedding.app:run")),
             Service("qwen", model_settings.QWEN_PORT, python("models.qwen.serve:run")),
             Service("reranker", model_settings.RERANKER_PORT, python("models.reranker.app:run")),
@@ -229,7 +232,7 @@ def main() -> None:
             for service in group:
                 start(service)
             done = wait_until_ready(group, done, len(everything))
-        print(f"\nOpen http://localhost:5173   Logs: {LOGS}\nCtrl+C stops everything.", flush=True)
+        print(f"\nOpen http://localhost:5173   Prompts and test scores: {prompt_settings.MLFLOW_URL}   Logs: {LOGS}\nCtrl+C stops everything.", flush=True)
         watch(list(everything))
     except KeyboardInterrupt:
         print("\nStopping everything.")

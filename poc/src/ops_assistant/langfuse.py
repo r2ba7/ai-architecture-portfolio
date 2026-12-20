@@ -14,7 +14,7 @@ import logging
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from opentelemetry import trace as otel
@@ -30,7 +30,7 @@ from .logs import cost_usd
 log = logging.getLogger("uvicorn.error")
 
 OBSERVATION_TYPES = {
-    "guard": "guardrail", "route": "span", "search": "retriever", "llm": "generation",
+    "guard": "guardrail", "route": "generation", "search": "retriever", "llm": "generation",
     "check": "evaluator", "sql_part": "agent", "sql_query": "tool", "combine": "chain",
 }
 _next_trace_id: ContextVar[int] = ContextVar("next_trace_id")
@@ -63,6 +63,8 @@ def _usage(llm: dict[str, Any]) -> dict[str, int]:
 def _numbers(step: dict[str, Any]) -> dict[str, Any]:
     """The few details of a step that say nothing about its content."""
     output = step["output"]
+    if step["kind"] == "llm":
+        return {}
     if step["name"] == "similar_question":
         return {k: output[k] for k in ("matched", "similarity") if k in output}
     if step["kind"] == "search":
@@ -72,6 +74,17 @@ def _numbers(step: dict[str, Any]) -> dict[str, Any]:
     names = {"guard": ("safe", "score"), "route": ("route", "probability", "provider"),
              "sql_part": ("status", "answered_by", "verdict"), "sql_query": ("row_count",)}
     return {k: output[k] for k in names.get(step["kind"], ()) if k in output}
+
+
+def _prompt(llm: dict[str, Any]) -> dict[str, Any]:
+    """Which prompt it was, and where its input went. The text of the version is in MLflow."""
+    return {
+        "prompt_id": llm["prompt_id"], "prompt_version": llm.get("prompt_version"),
+        "prompt_fingerprint": llm["prompt_fingerprint"],
+        **{k: llm.get(k) for k in (
+            "input_tokens", "memory_tokens", "cached_input_tokens", "output_tokens",
+            "reasoning_tokens", "ttft_ms")},
+    }
 
 
 class Langfuse:
@@ -116,12 +129,6 @@ class Langfuse:
         self, conversation_id: UUID, turn: int, role: str, metadata: dict[str, Any],
         trace: dict[str, Any],
     ) -> None:
-        tracer = self._provider.get_tracer("ops_assistant")
-        start = datetime.fromisoformat(trace["started_at"])
-
-        def at(ms: int) -> int:
-            return _ns(start + timedelta(milliseconds=ms))
-
         details = {
             "role": role, "turn": turn, "guard_score": metadata.get("guard_score"),
             **metadata["totals"], **{f"peak_{k}": v for k, v in metadata["peak"].items()},
@@ -132,24 +139,54 @@ class Langfuse:
         shared = {
             "langfuse.trace.name": "chat",
             "session.id": str(conversation_id),
-            "langfuse.version": trace["versions"]["prompts"],
             "langfuse.trace.tags": [metadata["outcome"], *dict.fromkeys(
                 part["place"] for part in metadata.get("parts", []))],
         }
-        root = tracer.start_span("chat", context=Context(), start_time=at(0), attributes={
+        self._send_steps("chat", trace["started_at"], trace["steps"], metadata["duration_ms"],
+                         shared, details)
+
+    def send_background(self, reason: str, steps: list[dict[str, Any]], started_at: str) -> None:
+        """LLM calls that are not part of an answer, as a trace of their own. Never raises."""
+        if not self._provider:
+            return
+        try:
+            _next_trace_id.set(uuid4().int)
+            shared = {"langfuse.trace.name": reason, "langfuse.trace.tags": ["background"]}
+            duration_ms = max(s["started_ms"] + s["duration_ms"] for s in steps)
+            self._send_steps(reason, started_at, steps, duration_ms, shared, {})
+        except Exception:
+            log.exception("A background call could not be sent to Langfuse")
+
+    def _send_steps(
+        self, name: str, started_at: str, steps: list[dict[str, Any]], duration_ms: int,
+        shared: dict[str, Any], details: dict[str, Any],
+    ) -> None:
+        """One span, and inside it one for each step."""
+        tracer = self._provider.get_tracer("ops_assistant")
+        start = datetime.fromisoformat(started_at)
+
+        def at(ms: int) -> int:
+            return _ns(start + timedelta(milliseconds=ms))
+
+        root = tracer.start_span(name, context=Context(), start_time=at(0), attributes={
             **shared, "langfuse.observation.type": "chain",
             **{f"langfuse.observation.metadata.{k}": v for k, v in details.items() if v is not None},
         })
         inside = otel.set_span_in_context(root, Context())
-        for step in trace["steps"]:
+        for step in steps:
             attributes: dict[str, Any] = {
                 **shared, "langfuse.observation.type": OBSERVATION_TYPES[step["kind"]],
                 **{f"langfuse.observation.metadata.{k}": v
-                   for k, v in _numbers(step).items() if v is not None},
+                   for k, v in {**_numbers(step), **(_prompt(step["llm"]) if step["llm"] else {})}.items()
+                   if v is not None},
             }
             if step["error"]:  # the message may quote data, so only that there was one
                 attributes["langfuse.observation.level"] = "ERROR"
             if llm := step["llm"]:
+                version = llm.get("prompt_version")
+                attributes["langfuse.version"] = (
+                    f"{llm['prompt_id']} v{version}" if version
+                    else f"{llm['prompt_id']} {llm['prompt_fingerprint']}")
                 attributes |= {
                     "langfuse.observation.model.name": llm["model"],
                     "langfuse.observation.usage_details": json.dumps(_usage(llm)),
@@ -162,7 +199,7 @@ class Langfuse:
             span = tracer.start_span(
                 step["name"], context=inside, start_time=at(step["started_ms"]), attributes=attributes)
             span.end(at(step["started_ms"] + step["duration_ms"]))
-        root.end(at(metadata["duration_ms"]))
+        root.end(at(duration_ms))
 
     async def send_feedback(self, conversation_id: UUID, turn: int, up: bool) -> None:
         """Never raises. Sending it again replaces the earlier one."""

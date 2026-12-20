@@ -1,0 +1,10 @@
+{"first": "How many orders did ALFKI place?", "second": "How many orders has WOLZA made?", "has": "\\b177\\b", "roles": [["employee", null], ["employee", null]]}
+{"first": "How many orders have I placed?", "second": "How many orders did I place so far?", "has": "\\b177\\b", "roles": [["customer", "ALFKI"], ["customer", "WOLZA"]]}
+{"first": "How many orders have I placed?", "second": "How many orders did WOLZA place?", "has": "\\b177\\b", "roles": [["customer", "ALFKI"], ["employee", null]]}
+{"first": "Show the 3 orders of ALFKI with the highest freight", "second": "Show the 2 orders of WOLZA with the highest freight", "has": "(?i)order", "roles": [["employee", null], ["employee", null]]}
+{"first": "Who are our 3 best customers by revenue?", "second": "Who are our 5 best customers by revenue?", "has": "(?s)(\\n.*){4}", "roles": [["employee", null], ["employee", null]]}
+{"first": "Run a full analysis of customer ALFKI", "second": "Run a full analysis of customer WOLZA", "has": "(?s)\\b177\\b", "roles": [["employee", null], ["employee", null]]}
+{"first": "How many weeks of parental leave do I get?", "second": "How long is parental leave in days?", "has": "\\b(112|80)\\b", "roles": [["employee", null], ["employee", null]]}
+{"first": "When do we get paid each month?", "second": "How often are employees paid?", "has": "(?i)15|twice|semi", "roles": [["employee", null], ["employee", null]]}
+{"first": "How much of the health insurance premium does the company pay?", "second": "What part of the health insurance premium do I pay myself?", "has": "\\b20\\s?%", "roles": [["employee", null], ["employee", null]]}
+{"first": "How early do I have to ask for time off?", "second": "How many days before a vacation must I request it?", "has": "(?i)\\b(5|five)\\b", "roles": [["employee", null], ["employee", null]]}

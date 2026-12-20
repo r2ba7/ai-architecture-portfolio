@@ -11,6 +11,9 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
+from models.usage import read_usage
+from prompt_tracking.prompt import Prompt
+
 from . import settings
 from .schemas import LLMCallMetrics
 
@@ -33,24 +36,10 @@ class GatewayChat(ChatOpenAI):
         result = super()._create_chat_result(response, generation_info)
         raw = response if isinstance(response, dict) else response.model_dump(warnings=False)
         message = result.generations[0].message
-        first = raw["choices"][0]
-        reasoning = first["message"].get("reasoning_content")
+        reasoning = raw["choices"][0]["message"].get("reasoning_content")
         if reasoning:
             message.additional_kwargs["reasoning_content"] = reasoning
-        usage = raw.get("usage") or {}
-        timings = raw.get("timings") or {}
-        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-        message.additional_kwargs["gateway"] = {
-            "provider": headers.get("x-llm-provider", "unknown"),
-            "model": raw.get("model") or "unknown",
-            "input_tokens": usage.get("prompt_tokens") or 0,
-            "cached_input_tokens": cached if cached is not None else timings.get("cache_n"),
-            "output_tokens": usage.get("completion_tokens") or 0,
-            "reasoning_tokens": _reasoning_tokens(first["message"], usage),
-            "ttft_ms": _ttft_ms(timings),
-            "tokens_per_second": timings.get("predicted_per_second"),
-            "finish_reason": first.get("finish_reason"),
-        }
+        message.additional_kwargs["gateway"] = read_usage(raw, headers.get("x-llm-provider", "unknown"))
         return result
 
     def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
@@ -60,25 +49,6 @@ class GatewayChat(ChatOpenAI):
             if isinstance(message, AIMessage) and reasoning:
                 sent["reasoning_content"] = reasoning
         return payload
-
-
-def _reasoning_tokens(message: dict, usage: dict) -> int | None:
-    """As reported by the provider. llama.cpp doesn't, so there it is estimated from the share of
-    the text that is reasoning."""
-    reported = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-    reasoning = len(message.get("reasoning_content") or "")
-    if reported is not None or not reasoning:
-        return reported
-    calls = [c.get("function") for c in message.get("tool_calls") or []]
-    rest = len(message.get("content") or "") + (len(json.dumps(calls)) if calls else 0)
-    return round((usage.get("completion_tokens") or 0) * reasoning / (reasoning + rest))
-
-
-def _ttft_ms(timings: dict) -> int | None:
-    """Time to first token from llama.cpp's timings: reading the prompt, then one token."""
-    if timings.get("prompt_ms") is None:
-        return None
-    return round(timings["prompt_ms"] + (timings.get("predicted_per_token_ms") or 0))
 
 
 def build_llm() -> GatewayChat:
@@ -96,7 +66,7 @@ def build_llm() -> GatewayChat:
 
 async def call_llm(
     llm: GatewayChat, messages: list[BaseMessage], tools: list[BaseTool], *, node: str,
-    max_tokens: int, config: RunnableConfig, must_call_tool: bool = False,
+    prompt: Prompt, max_tokens: int, config: RunnableConfig, must_call_tool: bool = False,
     thinking: bool = settings.ENABLE_THINKING,
 ) -> tuple[AIMessage, LLMCallMetrics]:
     bound = llm.bind_tools(
@@ -118,5 +88,5 @@ async def call_llm(
     output = [message.text] if message.text else []
     output += [f"{c['name']}({json.dumps(c['args'], ensure_ascii=False)})" for c in message.tool_calls]
     return message, LLMCallMetrics(
-        node=node, latency_s=round(latency, 3), started_at=started_at, output="\n".join(output),
+        node=node, prompt_id=prompt.id, prompt_fingerprint=prompt.fingerprint, latency_s=round(latency, 3), started_at=started_at, output="\n".join(output),
         reasoning=message.additional_kwargs.get("reasoning_content", ""), **info)

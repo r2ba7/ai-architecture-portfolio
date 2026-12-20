@@ -12,6 +12,7 @@ Generates APP_DB_PASSWORD (for ops_app) into .env if it is missing.
 Run:  uv run python scripts/setup_db.py
 """
 
+import asyncio
 import os
 import re
 import secrets
@@ -22,6 +23,8 @@ import psycopg
 from argon2 import PasswordHasher
 from dotenv import load_dotenv
 from psycopg import sql
+
+from prompt_tracking.client import DATABASE, data_changed
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = ROOT / ".env"
@@ -344,6 +347,7 @@ def main() -> None:
         seed_users(conn)
         apply_security(conn)
         conn.commit()
+    asyncio.run(data_changed(DATABASE))
     print("Done.")
 
 

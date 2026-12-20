@@ -5,12 +5,24 @@ llama-server exposes an OpenAI-compatible API (/v1/chat/completions) and GET /he
 Run: uv run qwen-svc   (port 8080)
 """
 
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from .. import settings
+
+
+def find_device(exe: str, name: str) -> str:
+    """llama-server's number for the GPU with this name, e.g. Vulkan0."""
+    listed = subprocess.run([exe, "--list-devices"], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=60, check=True).stdout
+    devices = re.findall(r"^\s+(\w+): (.+)$", listed, re.MULTILINE)
+    for number, description in devices:
+        if name.lower() in f"{number}: {description}".lower():
+            return number
+    sys.exit(f"No GPU named {name!r} (set QWEN_DEVICE in .env). Found:\n{listed}")
 
 
 def build_command() -> list[str]:
@@ -30,7 +42,7 @@ def build_command() -> list[str]:
         "--jinja",  # use the model's own chat template (needed for tool calling)
     ]
     if settings.QWEN_GPU_LAYERS != "0" and settings.QWEN_DEVICE:
-        cmd += ["--device", settings.QWEN_DEVICE]
+        cmd += ["--device", find_device(exe, settings.QWEN_DEVICE)]
     return cmd
 
 

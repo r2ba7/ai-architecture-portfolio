@@ -4,8 +4,8 @@
       |
     understand                         rewrite with the memory, split into topics
       |
-    choose_places                      per topic: was a similar question answered before (similar.py)?
-                                       and the decision model; the LLM decides if that is unsure
+    choose_places                      per topic: the router (router.py), and at the same time: was a
+                                       similar question answered before (similar.py)?
       |
     answer_parts                       one after the other: they share one GPU
       |
@@ -29,12 +29,9 @@ from dataclasses import replace
 from typing import Any
 
 import httpx
-import openai
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from pydantic import BaseModel
 
-from models.routes import Route
 from sql_agent import settings as sql_agent_settings
 from sql_agent.llm import GatewayChat
 
@@ -43,11 +40,12 @@ from .checks import renumber_citations
 from .clients import ServiceError, Services
 from .document_agent import DocumentAgent
 from .memory import Remembering, Topic
-from .prompts import BLOCKED_REPLY, ROUTE_PROMPT, SMALL_TALK_REPLY
+from .prompts import BLOCKED_REPLY, SMALL_TALK_REPLY
 from .retrieval import Retriever, Source
+from .router import Router
 from .similar import SimilarQuestions
 from .state import ChatState, Outcome, Part, PartState, show, working_on
-from .trace import llm_use, trace
+from .trace import trace
 
 log = logging.getLogger("chat")
 
@@ -58,10 +56,6 @@ SQL_OUTCOMES: dict[str, Outcome] = {
 OUTCOME_ORDER: list[Outcome] = ["answered", "refused", "not_found", "failed", "small_talk"]
 BuildLLM = Callable[..., GatewayChat]
 Step = Callable[[Any], Awaitable[dict[str, Any]]]
-
-
-class RouteChoice(BaseModel):
-    route: Route
 
 
 def timed(name: str, step: Step) -> Step:
@@ -216,10 +210,7 @@ def build_graph(
     build_llm: BuildLLM,
 ) -> CompiledStateGraph:
     part_graph = build_part_graph(services, retriever, remembering, build_llm)
-    # The JSON schema lets the LLM answer with one of the three routes and nothing else.
-    route_chain = ROUTE_PROMPT | build_llm(max_tokens=30, temperature=0).with_structured_output(
-        RouteChoice, method="json_schema", include_raw=True
-    )
+    router = Router(build_llm)
 
     async def guard(state: ChatState) -> dict[str, Any]:
         show("understand")
@@ -232,53 +223,24 @@ def build_graph(
     async def understand(state: ChatState) -> dict[str, Any]:
         return {"topics": await remembering.understand(state["message"], state["memory"])}
 
-    async def ask_llm_for_route(question: str) -> tuple[Route, str] | None:
-        """(route, provider), or None if the LLM is down or gave no valid route."""
-        with trace().step("llm", "route", question=question) as step:
-            try:
-                result = await route_chain.ainvoke({"message": question})
-            except openai.OpenAIError as e:
-                log.warning("The LLM could not check the route: %r", e)
-                step.error = type(e).__name__
-                return None
-            use = step.llm = llm_use(result["raw"])
-            step.output = {"text": result["raw"].text}
-        if result["parsed"] is None:
-            log.warning("The LLM gave no valid route: %r", result["parsing_error"])
-            return None
-        return result["parsed"].route, use.provider
-
     async def choose_place(topic: Topic, state: ChatState) -> Part:
         if topic.source == "what was said":
             return Part(question=topic.question, heading=topic.heading, place="memory")
-        part = await route(topic.question, topic.heading, state)
-        sure = part.place != "other" and part.probability >= settings.ROUTE_MIN_PROBABILITY
-        if topic.source == "the user" and not sure:
+        part, sure = await route(topic.question, topic.heading, state)
+        if topic.source == "the user" and not (sure and part.place != "other"):
             # Company data never comes from the memory: "my orders" must be looked up again, an
             # earlier answer may be old.
             return part.model_copy(update={"place": "memory", "match": None})
         return part
 
-    async def ask_decision_model(question: str) -> tuple[Route, float, str]:
-        with trace().step("route", "decision_model", question=question) as step:
-            chosen, probability, provider = await services.route(question)
-            step.output = {"route": chosen, "probability": probability, "provider": provider}
-        return chosen, probability, provider
-
-    async def route(question: str, heading: str, state: ChatState) -> Part:
-        (chosen, probability, provider), match = await asyncio.gather(
-            ask_decision_model(question),
-            similar.find(question, state["role"]))
-        sure = probability >= settings.ROUTE_MIN_PROBABILITY
-        if match and sure and match.place != chosen:
+    async def route(question: str, heading: str, state: ChatState) -> tuple[Part, bool]:
+        """(the part with its place, whether the router was sure)."""
+        choice, match = await asyncio.gather(
+            router.route(question), similar.find(question, state["role"]))
+        if match and choice.sure and match.place != choice.place:
             match = None  # similar words, but about something else
-        elif match:
-            chosen = match.place
-        elif not sure:
-            # Without a second opinion, the decision model's choice stands.
-            chosen, provider = await ask_llm_for_route(question) or (chosen, provider)
-        return Part(question=question, heading=heading, place=chosen, match=match,
-                    probability=probability, provider=provider)
+        return Part(question=question, heading=heading, place=match.place if match else choice.place,
+                    match=match, probability=choice.probability, provider=choice.provider), choice.sure
 
     async def choose_places(state: ChatState) -> dict[str, Any]:
         parts = make_parts([await choose_place(topic, state) for topic in state["topics"]])
@@ -297,7 +259,7 @@ def build_graph(
         answer = await run(part)
         if part.place == "memory" and answer["outcome"] == "not_found":
             # It may have been a question for the documents or the database after all.
-            other = await route(part.question, part.heading, state)
+            other, _ = await route(part.question, part.heading, state)
             if other.place != "other":
                 return other, await run(other)
         return part, answer

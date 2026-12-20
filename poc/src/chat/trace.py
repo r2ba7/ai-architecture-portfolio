@@ -1,8 +1,8 @@
 """What happened while a question was answered: every search, LLM call, query and check.
 
 The steps of the graph add to the trace of their question. It is returned with the answer, and
-the Backend saves it (schema `logs`). Prompts are not recorded in full: the prompt version and
-each step's input are enough to build them again.
+the Backend saves it (schema `logs`). Prompts are not recorded in full: each LLM call has the ID
+and fingerprint of its prompt, and the text of every version is in MLflow (prompt_tracking).
 """
 
 import hashlib
@@ -20,6 +20,7 @@ from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
 from models import settings as model_settings
+from prompt_tracking.prompt import Prompt
 from sql_agent.schemas import AskOut, LLMCallMetrics
 
 from . import settings
@@ -28,7 +29,6 @@ if TYPE_CHECKING:
     from .retrieval import Source
 
 SRC = Path(__file__).resolve().parents[1]
-PROMPT_FILES = ("chat/prompts.py", "sql_agent/prompts.py")
 
 Kind = Literal["guard", "route", "search", "llm", "check", "sql_part", "sql_query", "combine"]
 
@@ -36,9 +36,13 @@ Kind = Literal["guard", "route", "search", "llm", "check", "sql_part", "sql_quer
 class LLMUse(BaseModel):
     """None: the provider doesn't report it."""
 
+    prompt_id: str
+    prompt_fingerprint: str  # changes with any of its text
     provider: str
     model: str
     input_tokens: int
+    # Of the input: summaries and earlier turns, estimated. None: this call gets no memory.
+    memory_tokens: int | None = None
     cached_input_tokens: int | None = None  # read from the KV cache
     output_tokens: int  # reasoning included
     reasoning_tokens: int | None = None
@@ -158,8 +162,10 @@ def trace() -> Trace:
     return _trace.get() or Trace()
 
 
-def llm_use(message: AIMessage) -> LLMUse:
-    return LLMUse.model_validate(message.additional_kwargs["gateway"])
+def llm_use(message: AIMessage, prompt: Prompt) -> LLMUse:
+    return LLMUse.model_validate({
+        **message.additional_kwargs["gateway"],
+        "prompt_id": prompt.id, "prompt_fingerprint": prompt.fingerprint})
 
 
 def sql_llm_use(call: LLMCallMetrics) -> LLMUse:
@@ -180,8 +186,6 @@ def _versions() -> dict[str, Any]:
             timeout=5, check=True).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         commit = None  # not a git checkout
-    # Line endings depend on the machine, not on the prompt.
-    prompts = b"".join((SRC / f).read_bytes().replace(b"\r\n", b"\n") for f in PROMPT_FILES)
     limits = {name: getattr(settings, name) for name in (
         "ROUTE_MIN_PROBABILITY", "SEARCH_LIMIT", "RRF_K", "RERANK_LIMIT", "MAX_SOURCES",
         "PASSAGE_MIN_SCORE",
@@ -190,7 +194,6 @@ def _versions() -> dict[str, Any]:
         "SIMILAR_CANDIDATES", "SIMILAR_MIN_COSINE", "SIMILAR_MIN_SCORE")}
     return {
         "commit": commit,
-        "prompts": hashlib.sha256(prompts).hexdigest()[:12],
         "settings": hashlib.sha256(json.dumps(limits, sort_keys=True).encode()).hexdigest()[:12],
         "models": {
             "llm": model_settings.QWEN_MODEL_NAME,

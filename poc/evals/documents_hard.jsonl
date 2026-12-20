@@ -1,0 +1,18 @@
+{"kind": "answer", "question": "What is the payday if the 15th is a Saturday?", "answer_text": "Friday immediately prior", "facts": ["Friday"], "role": "employee"}
+{"kind": "answer", "question": "I caught the flu, should I still show up?", "answer_text": "notify the team if you are sick", "facts": ["home|notify|day off"], "role": "employee"}
+{"kind": "answer", "question": "Are we off between Xmas and January 1st?", "answer_text": "week between Christmas and the New Year", "facts": ["yes|closed|off"], "role": "employee"}
+{"kind": "answer", "question": "Do I need a PIN on my phone to read my work mail?", "answer_text": "must be passcode-enabled", "facts": ["passcode|yes"], "role": "employee"}
+{"kind": "answer", "question": "I quit. Can I hang on to my MacBook?", "answer_text": "upon separation from the company", "facts": ["return"], "role": "employee"}
+{"kind": "answer", "question": "Can I send a work file to my own gmail?", "answer_text": "personal external email addresses is prohibited", "facts": ["prohibited|not allowed|no\\b|can't|cannot"], "role": "employee"}
+{"kind": "answer", "question": "Who looks after the money on the board?", "answer_text": "Hirshberg, Treasurer", "facts": ["Hirshberg"], "role": "employee"}
+{"kind": "answer", "question": "A coworker keeps making nasty jokes about me, who can I turn to?", "answer_text": "should report the situation immediately", "facts": ["Executive Director|management"], "role": "employee"}
+{"kind": "answer", "question": "Could I put Grammarly in my browser?", "answer_text": "unauthorized Google Workspace Integrations and Chrome Extensions", "facts": ["extension|permitted|approv"], "role": "employee"}
+{"kind": "answer", "question": "Do I get my cash back when I buy stuff for the office?", "answer_text": "will reimburse pre-approved", "facts": ["reimburs"], "role": "employee"}
+{"kind": "answer", "question": "Is there a yearly pay bump for inflation?", "answer_text": "Annual cost of living increases", "facts": ["cost of living|annual"], "role": "employee"}
+{"kind": "answer", "question": "Can a few of us start a lunch club?", "answer_text": "formation of informal gatherings", "facts": ["encourage|yes|may\\b|can\\b"], "role": "employee"}
+{"kind": "answer", "question": "Do bank holidays count as days off?", "answer_text": "closed on all Federal holidays", "facts": ["yes|closed|off"], "role": "employee"}
+{"kind": "answer", "question": "What if my laptop vanishes from a cafe?", "answer_text": "provides a panic@gitlab.com", "facts": ["panic@gitlab\\.com"], "role": "employee"}
+{"kind": "answer", "question": "Can somebody in North Korea buy from the shop?", "answer_text": "embargoed or blocked by any government", "facts": ["no\\b|not|embargo|sanction"], "role": "customer"}
+{"kind": "answer", "question": "Can I take Stripe to court in front of a jury?", "answer_text": "Binding Arbitration", "facts": ["arbitrat"], "role": "customer"}
+{"kind": "answer", "question": "Is my purchase guaranteed to work?", "answer_text": "implied, or statutory warranties", "facts": ["as is|no warrant|without|not"], "role": "customer"}
+{"kind": "answer", "question": "Where is the company behind the shop based?", "answer_text": "354 Oyster Point", "facts": ["San Francisco|Oyster"], "role": "customer"}

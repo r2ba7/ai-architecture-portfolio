@@ -1,12 +1,19 @@
 """SqlAgent: the public entry point. Wires database, guard, LLM, planner and graph together.
 
-    plan -> for each part: schema of its tables -> the graph, with a fresh context -> join
+    customer check -> plan -> for each part: schema of its tables -> the graph, with a fresh
+    context -> join
+
+The customer check (planner.about_others) is the first step for every customer's question, an LLM
+call of its own: what is about other customers or the whole company is refused before anything is
+planned. The Chat Service sends several topics as a numbered list; each is checked by itself, so the
+ones that are allowed still get their answer. Staff may see everything, so they skip it.
 
 With an example (a similar question from the past) there is no plan: the agent starts from its
 tables and queries. If that gives no checked answer, the question is answered the normal way.
 """
 
 import asyncio
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -42,6 +49,7 @@ NAMES = {
     "city": ["SELECT DISTINCT city FROM customers", "SELECT DISTINCT city FROM suppliers",
              "SELECT DISTINCT city FROM employees"],
 }
+NUMBERED = re.compile(r"\d+\.\s+")
 UNCONFIRMED = "\n\nNote: an automatic check could not confirm this answer."
 
 
@@ -97,17 +105,31 @@ class SqlAgent:
             config = {"recursion_limit": RECURSION_LIMIT, "callbacks": callbacks,
                       "run_name": "sql_agent"}
             parts, reports, shortcut = [], [], None
-            if request.example:
+            allowed = topics_of(request.question)
+            if request.role == CUSTOMER_ROLE:
+                allowed = []
+                for topic in topics_of(request.question):
+                    if await planner.about_others(replace(run, question=topic), config):
+                        parts.append(Part(topic="", question=topic, tables=[]))
+                        reports.append(refuse_other_customers(topic))
+                    else:
+                        allowed.append(topic)
+            if not allowed:
+                pass  # everything was refused
+            elif request.example:
                 part = Part(topic="", question=request.question, tables=request.example.tables)
                 # Half of the time at most, so the normal way still has enough.
                 report = await self._answer(run, part, 2, config, request.example)
                 shortcut = "used" if is_final(report) else "fell_back"
                 if shortcut == "used":
                     parts, reports = [part], [report]
-            if not parts:
-                parts = await planner.plan(run, config)
-                for i, part in enumerate(parts):
-                    reports.append(await self._answer(run, part, len(parts) - i, config))
+            if allowed and shortcut != "used":
+                # Nothing was refused: the question as it came.
+                question = "\n".join(allowed) if parts else request.question
+                planned = await planner.plan(replace(run, question=question), config)
+                answers = [await self._answer(run, part, len(planned) - i, config)
+                           for i, part in enumerate(planned)]
+                parts, reports = [*planned, *parts], [*answers, *reports]
             answer, status = join(parts, reports)
         except Exception as e:
             emit(self.hooks, "on_error", run_id, e)
@@ -144,9 +166,6 @@ class SqlAgent:
         """Run the graph for one part, in a workspace and context of its own."""
         started_at, start = time.time(), time.monotonic()
 
-        def timing() -> dict[str, float]:
-            return {"started_at": started_at, "duration_ms": round((time.monotonic() - start) * 1000)}
-
         work = replace(run.work, attempts=[], described={}, question=part.question, example=example)
         if example:
             work.queries_left = max(
@@ -154,11 +173,6 @@ class SqlAgent:
         # Every part gets its share of the time, so an early one can't use it all.
         mine = replace(run, question=part.question, work=work, tools=build_tools(work),
                        deadline=time.monotonic() + run.time_left / parts_left)
-        if work.identity.role == CUSTOMER_ROLE and await planner.about_others(mine, config):
-            return PartReport(
-                question=part.question, tables=[], status="refused",
-                answer=REFUSALS["other_customer_data"], queries=[], answered_by="agent",
-                verdict="no_verdict", **timing())
         work.find_tables = lambda missing: planner.more_tables(mine, config, missing)
         await work.find_codes()
         work.get_schema(part.tables)
@@ -168,7 +182,7 @@ class SqlAgent:
             answer=state["answer"], queries=[_report(a) for a in work.attempts],
             answered_by="validator" if state.get("took_over") else "agent",
             verdict=state.get("verdict", "no_verdict"), feedback=state.get("feedback") or None,
-            **timing())
+            started_at=started_at, duration_ms=round((time.monotonic() - start) * 1000))
 
     async def names(self) -> dict[str, list[str]]:
         """Every name in the database, by what it is, to take them out of stored questions."""
@@ -199,6 +213,20 @@ class SqlAgent:
         if body["status"] != "ok":
             raise RuntimeError("no LLM provider is healthy")
         return f"active provider: {body['active_provider']}"
+
+
+def topics_of(question: str) -> list[str]:
+    """The topics of a numbered list, or the question itself."""
+    lines = [line.strip() for line in question.strip().splitlines() if line.strip()]
+    if len(lines) > 1 and all(NUMBERED.match(line) for line in lines):
+        return [NUMBERED.sub("", line) for line in lines]
+    return [question]
+
+
+def refuse_other_customers(question: str) -> PartReport:
+    return PartReport(
+        question=question, tables=[], status="refused", answer=REFUSALS["other_customer_data"],
+        queries=[], answered_by="agent", verdict="no_verdict", started_at=time.time())
 
 
 def is_final(report: PartReport) -> bool:

@@ -1,6 +1,6 @@
 """The scope question: does a customer's question need data of other customers?
 
-Asked through the Decision Gateway's POST /v1/decisions, like the route (see routes.py). Only
+Asked through the Decision Gateway's POST /v1/decisions. Only
 wording depends on it: PostgreSQL hides other customers' rows whatever the answer is.
 
 The options matter: with two of them ("own data or product catalog" / "other customers"),

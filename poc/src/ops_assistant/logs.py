@@ -13,13 +13,15 @@ from psycopg.types.json import Jsonb
 from .config import settings
 
 LLM_FIELDS = (
-    "provider", "model", "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens",
+    "prompt_id", "prompt_version", "prompt_fingerprint", "provider", "model", "input_tokens",
+    "memory_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens",
     "ttft_ms",
 )
 STEP_COLUMNS = (
     "conversation_id", "turn", "step", "kind", "name", "started_ms", "duration_ms", "input",
     "output", "error", *LLM_FIELDS, "cost_usd",
 )
+BACKGROUND_COLUMNS = ("reason", "duration_ms", "error", *LLM_FIELDS, "cost_usd")
 PASSAGE_COLUMNS = (
     "conversation_id", "turn", "step", "node_id", "document_id", "version", "dense_rank",
     "bm25_rank", "fused_rank", "rerank_score", "kept", "cited",
@@ -50,8 +52,9 @@ def totals(steps: list[dict[str, Any]]) -> dict[str, Any]:
     local = [c["input_tokens"] + c["output_tokens"] for c in calls if c["provider"] == "qwen"]
     return {
         "llm_calls": len(calls),
-        **{name: sum(c[name] or 0 for c in calls) for name in (
-            "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens")},
+        **{name: sum(c.get(name) or 0 for c in calls) for name in (
+            "input_tokens", "memory_tokens", "cached_input_tokens", "output_tokens",
+            "reasoning_tokens")},
         "cost_usd": round(sum(cost_usd(c) for c in calls), 8),
         # Of one LLM call. The user sees the answer only once it is checked, after duration_ms.
         "ttft_ms_average": round(sum(first_tokens) / len(first_tokens)) if first_tokens else None,
@@ -80,3 +83,12 @@ async def save(
             await cur.executemany(_insert("steps", STEP_COLUMNS), step_rows)
         if passage_rows:
             await cur.executemany(_insert("retrieved_passages", PASSAGE_COLUMNS), passage_rows)
+
+
+async def save_background(conn: AsyncConnection, reason: str, calls: list[dict[str, Any]]) -> None:
+    """LLM calls outside of a turn. Their texts are not kept."""
+    async with conn.cursor() as cur:
+        await cur.executemany(_insert("background_calls", BACKGROUND_COLUMNS), [
+            {"reason": reason, "duration_ms": c["duration_ms"], "error": c["error"],
+             **{k: c["llm"].get(k) for k in LLM_FIELDS}, "cost_usd": cost_usd(c["llm"])}
+            for c in calls])

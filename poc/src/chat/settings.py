@@ -11,9 +11,6 @@ CHAT_PORT = int(os.getenv("CHAT_PORT", "8005"))
 # Services it calls
 GUARD_URL = os.getenv("GUARD_URL", f"http://127.0.0.1:{model_settings.GUARD_PORT}")
 GATEWAY_URL = ingestion_settings.GATEWAY_URL  # LLMs
-DECISION_GATEWAY_URL = os.getenv(
-    "DECISION_GATEWAY_URL", f"http://127.0.0.1:{model_settings.DECISION_GATEWAY_PORT}"
-)
 EMBEDDING_URL = ingestion_settings.EMBEDDING_URL
 RERANKER_URL = os.getenv("RERANKER_URL", f"http://127.0.0.1:{model_settings.RERANKER_PORT}")
 SQL_AGENT_URL = os.getenv("SQL_AGENT_URL", f"http://127.0.0.1:{sql_agent_settings.SQL_AGENT_PORT}")
@@ -27,7 +24,8 @@ NODES_COLLECTION = ingestion_settings.CHUNKS_COLLECTION
 BM25_VECTOR = ingestion_settings.BM25_VECTOR
 STORAGE_DIR = ingestion_settings.STORAGE_DIR
 
-# Routing: below this probability the decision model is unsure, and the LLM decides instead
+# Routing: below this probability the router is unsure. A similar question from the past, or the
+# memory for what users say about themselves, then goes first.
 ROUTE_MIN_PROBABILITY = float(os.getenv("ROUTE_MIN_PROBABILITY", "0.66"))
 
 # Retrieval

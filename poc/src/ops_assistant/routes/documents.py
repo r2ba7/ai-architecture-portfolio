@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile, status
 from pydantic import BaseModel, Field
 
+from .. import background, background_calls
 from ..auth import User, current_user
 from ..config import settings
 
@@ -80,7 +81,7 @@ async def preview(
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"File is larger than {settings.max_upload_mb} MB"
         )
-    return await forward(
+    result = await forward(
         "POST",
         "/documents/preview",
         files={"file": (file.filename or "upload.pdf", data, "application/pdf")},
@@ -91,6 +92,11 @@ async def preview(
             **({"upload_id": upload_id} if upload_id else {}),
         },
     )
+    if call := result.pop("llm_call", None):
+        step = {"kind": "llm", "name": "describe_document", "started_ms": 0, "output": {},
+                "duration_ms": call["duration_ms"], "error": None, "llm": call}
+        background.start(background_calls.record("describe_document", [step], call["started_at"]))
+    return result
 
 
 @router.get("/uploads/{upload_id}/progress")

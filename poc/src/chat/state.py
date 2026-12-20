@@ -7,12 +7,12 @@ from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
-from models.routes import Route
 from sql_agent.schemas import PartReport
 
 from .memory import Memory, Topic
 from .nodes import Node
 from .retrieval import Source
+from .router import Route
 from .similar import Match
 
 Outcome = Literal["answered", "not_found", "blocked", "small_talk", "refused", "failed"]
@@ -27,8 +27,8 @@ class Part(BaseModel):
     question: str
     heading: str
     place: Place
-    probability: float | None = None  # of the decision model's own choice
-    provider: str | None = None  # who made the final choice
+    probability: float | None = None  # of the router's own choice
+    provider: str | None = None  # the LLM that made it
     topics: int = 1  # how many of the message's topics it holds
     # A similar question from the past. Not returned: it may come from another user.
     match: Match | None = Field(default=None, exclude=True)

@@ -8,6 +8,7 @@ Additive and idempotent: it never drops tables or rows.
     logs.steps                   one row per step of a turn: search, LLM call, SQL query, ...
     logs.retrieved_passages      one row per passage a search found
     logs.judgements              one row per judged turn
+    logs.background_calls        one row per LLM call outside of a turn: summaries, descriptions
     logs.system_metrics          GPU, RAM and CPU, every 30 seconds
 
 Row-level security: the Backend's role `ops_app` only sees conversations of the signed-in user
@@ -121,6 +122,34 @@ ALTER TABLE logs.steps DROP CONSTRAINT IF EXISTS steps_kind_check;
 ALTER TABLE logs.steps ADD CONSTRAINT steps_kind_check CHECK (kind IN
     ('guard', 'route', 'search', 'llm', 'check', 'sql_part', 'sql_query', 'combine'));
 
+-- Which prompt it was. The text of every version is in MLflow (src/prompt_tracking).
+ALTER TABLE logs.steps
+    ADD COLUMN IF NOT EXISTS prompt_id TEXT,            -- <service>.<stage>.<action>
+    ADD COLUMN IF NOT EXISTS prompt_version INTEGER,    -- NULL if MLflow was not running
+    ADD COLUMN IF NOT EXISTS prompt_fingerprint TEXT,   -- of its text
+    ADD COLUMN IF NOT EXISTS memory_tokens INTEGER;     -- part of input_tokens, estimated
+CREATE INDEX IF NOT EXISTS steps_prompt_idx ON logs.steps(prompt_id, prompt_version);
+
+CREATE TABLE IF NOT EXISTS logs.background_calls (
+    call_id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    called_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reason              TEXT NOT NULL,                      -- summarize, describe_document
+    duration_ms         INTEGER NOT NULL,
+    error               TEXT,
+    prompt_id           TEXT NOT NULL,
+    prompt_version      INTEGER,
+    prompt_fingerprint  TEXT NOT NULL,
+    provider            TEXT NOT NULL,
+    model               TEXT NOT NULL,
+    input_tokens        INTEGER NOT NULL,
+    memory_tokens       INTEGER,
+    cached_input_tokens INTEGER,
+    output_tokens       INTEGER NOT NULL,
+    reasoning_tokens    INTEGER,
+    ttft_ms             INTEGER,
+    cost_usd            NUMERIC(12, 8)
+);
+
 CREATE TABLE IF NOT EXISTS logs.retrieved_passages (
     conversation_id UUID NOT NULL,
     turn            INTEGER NOT NULL,
@@ -198,7 +227,8 @@ GRANT UPDATE (last_active_at, ended_at, remembered_at, rating, rated_at, summary
     ON memory.conversations TO {app};
 GRANT UPDATE (feedback, feedback_at) ON memory.conversation_history TO {app};
 GRANT UPDATE (summary, updated_at) ON memory.user_summaries TO {app};
-GRANT INSERT ON logs.steps, logs.retrieved_passages, logs.system_metrics TO {app};
+GRANT INSERT ON logs.steps, logs.retrieved_passages, logs.background_calls, logs.system_metrics
+    TO {app};
 """
 
 NO_AGENT_ACCESS = """

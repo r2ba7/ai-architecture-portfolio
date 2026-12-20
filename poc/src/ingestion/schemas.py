@@ -24,6 +24,22 @@ class OutlineEntry(BaseModel):
     page: int | None
 
 
+class LLMCallOut(BaseModel):
+    """The LLM call behind a description, for monitoring. The Backend keeps it."""
+
+    started_at: datetime
+    duration_ms: int
+    prompt_id: str
+    prompt_fingerprint: str
+    provider: str
+    model: str
+    input_tokens: int
+    cached_input_tokens: int | None
+    output_tokens: int
+    reasoning_tokens: int | None
+    ttft_ms: int | None
+
+
 class PreviewOut(BaseModel):
     status: Literal["ready", "unchanged"]
     message: str
@@ -41,6 +57,7 @@ class PreviewOut(BaseModel):
     current_version: int | None  # live version, if the document exists
     next_version: int
     llm_provider: str | None
+    llm_call: LLMCallOut | None = None  # not passed on to the browser
     forced: bool = False  # re-ingesting a file identical to the live version, on request
 
 

@@ -20,7 +20,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from ops_assistant import background, conversations, logs, memory, similar
+from ops_assistant import background, background_calls, conversations, logs, memory, similar
 from ops_assistant.auth import User, create_token
 from ops_assistant.config import settings
 from ops_assistant.db import pool, scoped_connection
@@ -28,6 +28,7 @@ from ops_assistant.langfuse import Langfuse, trace_id
 from ops_assistant.loop import selector_loop
 from ops_assistant.main import app
 from ops_assistant.monitor import Monitor, Usage, monitor
+from ops_assistant.prompt_versions import versions
 from ops_assistant.routes import chat
 
 ALFKI = User("ALFKI", "customer", "ALFKI")
@@ -56,21 +57,24 @@ def step(kind: str, name: str, started_ms: int, **fields: object) -> dict:
             "output": {}, "error": None, "llm": None, "passages": [], **fields}
 
 
-def llm(provider: str, reasoning: int | None, ttft_ms: int | None) -> dict:
-    return {"provider": provider, "model": "m", "input_tokens": 1000, "cached_input_tokens": 400,
+def llm(provider: str, reasoning: int | None, ttft_ms: int | None, prompt: str = "chat.documents.answer",
+        memory: int | None = None) -> dict:
+    return {"prompt_id": prompt, "prompt_fingerprint": "abc123", "provider": provider, "model": "m",
+            "input_tokens": 1000, "memory_tokens": memory, "cached_input_tokens": 400,
             "output_tokens": 200, "reasoning_tokens": reasoning, "ttft_ms": ttft_ms}
 
 
 TRACE = {
     "started_at": "2026-12-19T10:00:00+00:00",
-    "versions": {"commit": "abc", "prompts": "p1", "settings": "s1", "models": {"llm": "m"}},
+    "versions": {"commit": "abc", "settings": "s1", "models": {"llm": "m"}},
     "steps": [
         step("guard", "prompt_injection", 0, output={"safe": True, "score": 0.01}),
         step("search", "question", 100, input={"query": SECRET}, passages=[
             passage("n1", dense_rank=1, bm25_rank=2, fused_rank=1, rerank_score=0.9, kept=True, cited=True),
             passage("n2", bm25_rank=1)]),
         step("llm", "write_answer", 200, llm=llm("qwen", None, 50), output={"answer": SECRET}),
-        step("llm", "sql_agent", 300, llm=llm("openrouter", 150, None), output={"reasoning": SECRET}),
+        step("llm", "sql_agent", 300, llm=llm("openrouter", 150, None, "sql.agent.answer", 250),
+             output={"reasoning": SECRET}),
         step("sql_query", "sql_query", 400, input={"part": 1, "sql": SECRET}, error=SECRET),
     ],
 }
@@ -189,6 +193,10 @@ async def test_logs(a: httpx.AsyncClient, cid: str) -> None:
           and steps[2][4] == {"answer": SECRET} and steps[4][5] == SECRET)
     check("with tokens and time to first token", steps[2][6:10] == ("qwen", 1000, None, 50)
           and steps[3][6:10] == ("openrouter", 1000, 150, None) and steps[0][6:] == (None,) * 5)
+    prompts = rows("SELECT prompt_id, prompt_version, prompt_fingerprint, memory_tokens FROM logs.steps "
+                   "WHERE conversation_id = %s AND turn = 1 AND step IN (3, 4) ORDER BY step", cid)
+    check("with the prompt's ID and version, without a version if MLflow doesn't know it", prompts == [
+        ("chat.documents.answer", 7, "abc123", None), ("sql.agent.answer", None, "abc123", 250)])
     # 600 new, 400 cached and 200 output tokens, at the prices per million in config.py
     qwen, gemini = (600 * .085 + 400 * .0765 + 200 * .125) / 1e6, (600 * .25 + 400 * .025 + 200 * 1.5) / 1e6
     check("cost is calculated per provider", abs(float(steps[2][10]) - qwen) < 1e-8
@@ -196,9 +204,9 @@ async def test_logs(a: httpx.AsyncClient, cid: str) -> None:
     totals = rows("SELECT metadata->'totals' FROM memory.conversation_history "
                   "WHERE conversation_id = %s AND turn = 1", cid)[0][0]
     check("the turn has the totals", {k: totals[k] for k in (
-        "llm_calls", "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens",
-        "ttft_ms_average", "context_tokens_peak")} == {
-            "llm_calls": 2, "input_tokens": 2000, "cached_input_tokens": 800, "output_tokens": 400,
+        "llm_calls", "input_tokens", "memory_tokens", "cached_input_tokens", "output_tokens",
+        "reasoning_tokens", "ttft_ms_average", "context_tokens_peak")} == {
+            "llm_calls": 2, "input_tokens": 2000, "memory_tokens": 250, "cached_input_tokens": 800, "output_tokens": 400,
             "reasoning_tokens": 150, "ttft_ms_average": 50, "context_tokens_peak": 1200}
         and abs(totals["cost_usd"] - qwen - gemini) < 1e-7)
     passages = rows("SELECT node_id, dense_rank, bm25_rank, fused_rank, kept, cited FROM logs.retrieved_passages "
@@ -266,7 +274,7 @@ async def test_database(cid: str) -> None:
     check("the Backend can't change a saved turn", await denied(
         "UPDATE memory.conversation_history SET answer = 'x'", "ALFKI"))
     check("the Backend can't delete", await denied("DELETE FROM memory.conversations", "ALFKI"))
-    for table in ("steps", "retrieved_passages", "judgements", "system_metrics"):
+    for table in ("steps", "retrieved_passages", "background_calls", "judgements", "system_metrics"):
         check(f"the Backend can't read logs.{table}", await denied(f"SELECT 1 FROM logs.{table}"))
     check("a user's summary is hidden from others", await denied(
         "INSERT INTO memory.user_summaries (username, role, customer_id, summary) "
@@ -275,8 +283,8 @@ async def test_database(cid: str) -> None:
         "SELECT schemaname || '.' || tablename, has_any_column_privilege("
         "'ops_sql_agent', schemaname || '.' || tablename, 'SELECT, INSERT, UPDATE') "
         "FROM pg_tables WHERE schemaname IN ('memory', 'logs')")
-    check("the SQL agent's role has no access to the 7 tables",
-          len(tables) == 7 and not any(access for _, access in tables))
+    check("the SQL agent's role has no access to the 8 tables",
+          len(tables) == 8 and not any(access for _, access in tables))
 
 
 async def test_ratings(a: httpx.AsyncClient, cid: str) -> None:
@@ -407,6 +415,18 @@ async def test_monitor() -> None:
     check("a measurement is saved", found == 1)
 
 
+async def test_background_calls() -> None:
+    print("background calls")
+    reason = f"test {uuid4()}"
+    call = step("llm", "summarize", 0, llm=llm("qwen", None, 50), output={"text": SECRET})
+    await background_calls.record(reason, [call], "2026-12-19T10:00:00+00:00")
+    with superuser() as conn:
+        found = conn.execute(
+            "DELETE FROM logs.background_calls WHERE reason = %s RETURNING prompt_id, prompt_version, "
+            "input_tokens, ttft_ms, cost_usd > 0", (reason,)).fetchall()
+    check("a summary or description is logged too", found == [("chat.documents.answer", 7, 1000, 50, True)])
+
+
 def test_langfuse() -> None:
     print("langfuse")
     from ops_assistant.langfuse import _TurnIds
@@ -423,14 +443,28 @@ def test_langfuse() -> None:
     check("one trace with a step inside it for each step", len(spans) == len(TRACE["steps"]) + 1
           and {format(s.context.trace_id, "032x") for s in spans} == {trace_id(cid, 3)}
           and all(s.parent.span_id == root.context.span_id for s in spans if s is not root))
-    check("every step carries the conversation and the prompt version", all(
-        s.attributes["session.id"] == str(cid) and s.attributes["langfuse.version"] == "p1" for s in spans))
+    check("every step carries the conversation", all(
+        s.attributes["session.id"] == str(cid) for s in spans))
     answer = next(s for s in spans if s.name == "write_answer")
+    agent = next(s for s in spans if s.name == "sql_agent")
+    check("every LLM call carries its prompt's version, or the fingerprint without one",
+          (answer.attributes["langfuse.version"], agent.attributes["langfuse.version"])
+          == ("chat.documents.answer v7", "sql.agent.answer abc123"))
+    details = {k.removeprefix("langfuse.observation.metadata."): v for k, v in agent.attributes.items()}
+    check("and its prompt ID and tokens, also those of the memory", {
+        "prompt_id": "sql.agent.answer", "input_tokens": 1000, "memory_tokens": 250,
+        "cached_input_tokens": 400, "output_tokens": 200, "reasoning_tokens": 150}.items() <= details.items())
     check("with the real times", (root.end_time - root.start_time, answer.start_time - root.start_time)
           == (900_000_000, 200_000_000))
     usage = json.loads(answer.attributes["langfuse.observation.usage_details"])
     check("the kinds of tokens add up", sum(v for k, v in usage.items() if k != "total") == usage["total"])
-    check("no text is sent", SECRET not in "".join(s.to_json() for s in spans))
+    exporter.clear()
+    sender.send_background("summarize", [TRACE["steps"][2]], TRACE["started_at"])
+    alone = exporter.get_finished_spans()
+    check("a background call is a trace of its own", len(alone) == 2
+          and len({s.context.trace_id for s in alone}) == 1
+          and alone[0].context.trace_id != root.context.trace_id)
+    check("no text is sent", SECRET not in "".join(s.to_json() for s in [*spans, *alone]))
 
 
 async def test_failures(a: httpx.AsyncClient, employee: httpx.AsyncClient, cid: str) -> None:
@@ -478,6 +512,8 @@ async def main() -> bool:
     chat.ask = fake_ask
     similar._send = fake_send
     memory._summarize = fake_summarize
+    versions._known = {("chat.documents.answer", "abc123"): 7}  # as if MLflow knew only this one
+    versions._asked = float("inf")  # and is never asked
     # Conversations that ended before the test must not be summarized by the fake LLM.
     if rows("SELECT 1 FROM memory.conversations WHERE ended_at IS NOT NULL AND remembered_at IS NULL"):
         print("Some real conversations wait for their summary. Ask a question in a new one first.")
@@ -498,6 +534,7 @@ async def main() -> bool:
             await test_memory(b, a)
             await test_similar(a)
             await test_monitor()
+            await test_background_calls()
             test_langfuse()
     finally:
         await background.stop()
