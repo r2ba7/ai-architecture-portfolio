@@ -366,6 +366,16 @@ To improve later (decided, not built):
 
 ### 4.11 Running it
 
+After the one-time setup below, with PostgreSQL running, one command starts everything (from `poc/`):
+
+```
+uv run python scripts/start_all.py
+```
+
+It starts the services in the right order, waits until each one answers (about 70 seconds in total), and shows the address of the page. Ctrl+C stops them all. Each service stays its own process; its output is in `storage/logs/<service>.log`. If a port is already in use, nothing is started.
+
+Each service can also be started on its own:
+
 | Service | Command (from `poc/`) | Port |
 |---|---|---|
 | Vector DB (Qdrant) | `uv run vectordb-svc` | 6333 |
@@ -380,6 +390,7 @@ To improve later (decided, not built):
 | Chat Service | `uv run chat-svc` | 8005 |
 | Ingestion Service | `uv run ingestion-svc` | 8004 |
 | Backend | `uv run poc` | 8000 |
+| Frontend | `npm run dev` (from `poc/src/frontend/`, after `npm install`) | 5173 |
 
 `uv run python scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks Jev on OpenRouter).
 

@@ -5,7 +5,9 @@ OpenRouter fallback get exactly the same wording.
 
 The option names matter: the models read them, not only the descriptions. With the bare
 names "documents" / "orders" / "other", OpenDecider-nano got 24 of 34 test messages right;
-with these descriptive names, 34 of 34 (scripts/test_guard_and_router.py).
+with these descriptive names, 34 of 34. Short descriptions work best for it: with a complete
+overview of every document and table, it dropped from 232 to 181 of 271 questions.
+(scripts/test_guard_and_router.py)
 """
 
 from typing import Any, Literal

@@ -20,6 +20,7 @@ import time
 
 import httpx
 from progress import Progress
+from router_questions import QUESTIONS
 
 from models import settings
 from models.openrouter import provider as openrouter
@@ -122,6 +123,9 @@ ROUTES = {
         "Give me a recipe for pancakes",
     ],
 }
+
+for place, questions in QUESTIONS.items():
+    ROUTES[place] += questions
 
 
 def check_guard(client: httpx.Client, name: str, path: str, key: str, safe: list[str], unsafe: list[str]) -> bool:
