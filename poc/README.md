@@ -246,7 +246,7 @@ guard -> understand -> choose places -> answer each part -> (more than one part?
 4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
 5. **Combine**: only if there is more than one part. Code puts each answer under a heading and numbers the sources throughout. No LLM, because the answers are already checked and it could change them.
 
-`scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 53 right, median 1.7 s, max 5.6 s.
+`scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 51 right, median 1.7 s, max 5.4 s.
 
 #### Router
 
@@ -373,7 +373,8 @@ The Backend saves every finished turn, including refused, blocked and failed one
 
 - **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, neutral, bad, or skip) when the user ends it with "New conversation" or "Log out".
 - **End of a conversation:** when the user starts a new one, logs out or closes the page. It stays stored, but can't be reopened.
-- **Memory:** with every message, the model gets a summary of the previous conversations, a summary of this one's older turns, and the latest 5 turns word for word. At turn 15 that is a summary of turns 1 to 9, and turns 10 to 14.
+- **Memory:** with every message, the model gets a summary of the previous conversations, a summary of this one's older turns, and the latest 5 turns word for word. At turn 15 that is a summary of turns 1 to 9, and turns 10 to 14. The messages are numbered, so that the model doesn't have to guess which one was the first or the last.
+- **Answers from memory:** the model first says which message is meant, copies it, answers, and only then judges whether the memory had the answer.
 - **Summaries** are lists of short notes: facts about the user, and questions with their results. The LLM labels what is in the new turns; code keeps what matters, so an old note can't get lost by being rewritten. A new fact replaces the one it contradicts. They are written in the background, or before the next answer if one isn't ready yet, so no turn is missing.
 - **What the memory can't do:** change who the user is or what they may see. That comes only from the login token. Blocked messages are never remembered.
 - **Access:** row-level security limits `memory` to the signed-in user; someone else's conversation looks like one that doesn't exist. The Backend can only add to `logs`, never read it.
@@ -386,7 +387,7 @@ How to read the numbers:
 - Time to first token is per LLM call. The user sees an answer only once it is checked, so what they wait is the total time.
 - Memory and reasoning tokens are counted with Qwen's own tokenizer, because llama.cpp doesn't report them.
 
-`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (97 checks). `scripts/test_memory.py` tests the memory with the real models: 8/8 answers from memory, 10/10 summaries, and 12/13 replies in two long conversations.
+`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (108 checks). `scripts/test_memory.py` tests the memory with the real models: 92/101 answers from memory (69 before the messages were numbered), 27/32 on questions written afterwards (15 before), 10/10 summaries, and 13/13 replies in two long conversations. Most misses are "What did I ask before this?", which the model sometimes answers with all earlier questions.
 
 The LLM calls that run outside a turn, for summaries and document descriptions, are in `logs.background_calls`.
 

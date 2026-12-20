@@ -36,7 +36,7 @@ class _Turns:
     """Turns that are not in a summary yet."""
 
     last: int  # number of the last one
-    turns: list[dict[str, str]]  # blocked ones left out
+    turns: list[dict[str, Any]]  # blocked ones left out
 
 
 _locks: defaultdict[User, asyncio.Lock] = defaultdict(asyncio.Lock)  # one summary at a time
@@ -103,11 +103,12 @@ async def _turns_after(conn, conversation_id: UUID, after: int, keep_latest: int
     return _Turns(
         last=rows[-1][0] if rows else after,
         # A blocked message may be an attack: it must not come back through the memory.
-        turns=[{"message": message, "answer": "(an error, no answer)" if outcome == "failed" else answer}
-               for _, message, answer, outcome in rows if outcome != "blocked"])
+        turns=[{"number": number, "message": message,
+                "answer": "(an error, no answer)" if outcome == "failed" else answer}
+               for number, message, answer, outcome in rows if outcome != "blocked"])
 
 
-async def _summarize(summary: str, newer: str, turns: list[dict[str, str]]) -> str | None:
+async def _summarize(summary: str, newer: str, turns: list[dict[str, Any]]) -> str | None:
     """The new summary, or None if the LLM gave no valid one."""
     if not newer and not turns:
         return summary

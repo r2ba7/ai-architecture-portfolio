@@ -34,6 +34,7 @@ USER_TITLE, DISCUSSED_TITLE = "About the user:", "Discussed:"
 
 
 class Turn(BaseModel):
+    number: int | None = None  # in its conversation, from 1
     message: str
     answer: str
 
@@ -48,14 +49,28 @@ class Memory(BaseModel):
         return not (self.previous or self.earlier or self.turns)
 
     def as_text(self) -> str:
+        numbers = [t.number or i for i, t in enumerate(self.turns, start=1)]
+        earlier = self.earlier or MEMORY_TEXTS["no_earlier"]
+        if self.earlier and numbers and numbers[0] > 1:
+            earlier = MEMORY_TEXTS["earlier"].format(until=numbers[0] - 1, earlier=earlier)
         return MEMORY_TEXTS["memory"].format(
-            previous=self.previous or MEMORY_TEXTS["no_previous"],
-            earlier=self.earlier or MEMORY_TEXTS["no_earlier"],
-            turns=format_turns(self.turns) or MEMORY_TEXTS["no_turns"])
+            previous=self.previous or MEMORY_TEXTS["no_previous"], earlier=earlier,
+            turns=_numbered(numbers, self.turns) or MEMORY_TEXTS["no_turns"])
 
 
 def _short(text: str) -> str:
     return text if len(text) <= MAX_TURN_CHARS else f"{text[:MAX_TURN_CHARS]} [...]"
+
+
+def _numbered(numbers: list[int], turns: list[Turn]) -> str:
+    def position(number: int) -> str:
+        first, latest = number == 1, number == numbers[-1]
+        name = "only" if first and latest else "first" if first else "latest" if latest else None
+        return MEMORY_TEXTS[name] if name else ""
+
+    return "\n\n".join(MEMORY_TEXTS["turn"].format(
+        number=n, position=position(n), message=_short(t.message), answer=_short(t.answer))
+        for n, t in zip(numbers, turns))
 
 
 def format_turns(turns: list[Turn]) -> str:
@@ -80,8 +95,13 @@ class Understood(BaseModel):
 
 
 class MemoryAnswer(BaseModel):
-    kind: Literal["the user tells something", "in the memory", "not in the memory"]
+    """It looks before it answers, and judges the answer last: the other way round, it often found the
+    right message and still said that there was none."""
+
+    asks_about: Literal["the first message", "the latest message", "other messages", "something else"]
+    evidence: str
     answer: str
+    kind: Literal["from the memory", "not in the memory", "confirmation", "about access"]
 
 
 class AskedQuestion(BaseModel):
@@ -177,7 +197,10 @@ class Remembering:
         result = await self._answer(
             {"question": question},
             memory=memory.as_text(), question=question)
-        if result is None or result.kind == "not in the memory" or not result.answer.strip():
+        # The model sometimes promises to remember a question that the memory has no answer to.
+        confused = (result and result.kind == "confirmation" and question.strip().endswith("?")
+                    and result.evidence.strip(' ."').lower() in ("", "none"))
+        if result is None or result.kind == "not in the memory" or confused or not result.answer.strip():
             return NOT_IN_MEMORY_REPLY, False
         return result.answer.strip(), True
 

@@ -31,6 +31,7 @@ from chat.clients import Services
 from chat.graph import build_graph, llm_builder
 from chat.memory import MEMORY_ANSWER, SUMMARIZE, UNDERSTAND, Memory, Remembering, Turn
 from chat.prompts import ROUTE_PROMPT
+from chat.trace import start_trace, trace
 from models import settings as model_settings
 from ops_assistant.auth import User, create_token
 from ops_assistant.config import settings
@@ -144,24 +145,28 @@ async def summary(http: httpx.AsyncClient) -> bool:
     return not failures
 
 
-# (message, memory, pattern of the reply; None: the memory doesn't have it)
-ANSWERS_DATA = load("answers_from_memory")
-ANSWERS = [(r["message"], memory_of(r), r.get("has")) for r in ANSWERS_DATA.rows]
+# (message, memory, pattern of the reply; None: the memory doesn't have it, pattern it must not have)
+# The prompt was improved with the first file. The second one was written afterwards, in other words.
+ANSWERS_DATA = [load("answers_from_memory"), load("answers_from_memory_new")]
 
 
-async def answers(http: httpx.AsyncClient) -> bool:
+async def answers(http: httpx.AsyncClient, data: EvalSet) -> bool:
+    cases = [(r["message"], memory_of(r), r.get("has"), r.get("has_not")) for r in data.rows]
     remembering = Remembering(llm_builder(http))
     failures: list[str] = []
-    progress = Progress("Answers from memory", len(ANSWERS))
-    for message, memory, has in ANSWERS:
+    progress = Progress(data.name, len(cases))
+    for message, memory, has, has_not in cases:
         progress.step(message, len(failures))
+        start_trace()
         reply, found = await remembering.answer(message, memory)
-        if (found if has is None else not re.search(has, reply)):
-            failures.append(f"   {message}\n      -> {reply!r}")
+        if (found if has is None else not re.search(has, reply)
+                or (has_not and re.search(has_not, reply))):
+            failures.append(f"   {message} ({len(memory.turns)} turns{', summary' * bool(memory.earlier)})\n"
+                            f"      -> {reply!r}\n      {trace().steps[-1].output}")
     progress.finish(len(failures))
-    print(f"answers: {len(ANSWERS) - len(failures)}/{len(ANSWERS)}")
+    print(f"{data.name}: {len(cases) - len(failures)}/{len(cases)}")
     print("\n".join(failures) or "   no failures")
-    save("answers-from-memory", [MEMORY_ANSWER], ANSWERS_DATA, failures)
+    save(data.name.replace("_", "-"), [MEMORY_ANSWER], data, failures)
     return not failures
 
 
@@ -238,7 +243,7 @@ async def main() -> bool:
         if "understand" in chosen:
             results.append(await understand(http))
         if "answers" in chosen:
-            results.append(await answers(http))
+            results += [await answers(http, data) for data in ANSWERS_DATA]
         if "summary" in chosen:
             results.append(await summary(http))
     if "conversation" in chosen:
