@@ -5,7 +5,7 @@
     database             per Northwind table: its number of rows and a fingerprint of them, its
                          columns with their descriptions, and the rules on who sees which rows
 
-store.py gives every new content a version number. The rows of the database aren't copied, the
+The models and settings are read in setup.py. store.py gives every new content a version number. The rows of the database aren't copied, the
 lines only tell which table changed. The PDF of every document version stays in the object storage.
 """
 

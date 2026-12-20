@@ -9,7 +9,7 @@ header.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +31,8 @@ class Provider:
     model: str
     headers: dict[str, str] = field(default_factory=dict)
     health_url: str | None = None  # None: OpenRouter, checked through its key endpoint
+    # Adds what the provider doesn't report to its answer. Not for streams.
+    complete: Callable[[httpx.AsyncClient, dict[str, Any]], Awaitable[None]] | None = None
     healthy: bool = False
     checked_at: float | None = None
     detail: str = "not checked yet"
@@ -92,7 +94,13 @@ class Gateway:
                     return await self._open_stream(p, body)
                 r = await self.client.post(p.url, json=body, headers=p.headers)
                 r.raise_for_status()
-                return JSONResponse(r.json(), headers={"X-LLM-Provider": p.name})
+                answer = r.json()
+                if p.complete:
+                    try:
+                        await p.complete(self.client, answer)
+                    except (httpx.HTTPError, KeyError, ValueError) as e:
+                        log.warning("The answer of %s is incomplete: %s", p.name, type(e).__name__)
+                return JSONResponse(answer, headers={"X-LLM-Provider": p.name})
             except (httpx.HTTPError, ValueError) as e:
                 # A tool call that was cut off at max_tokens is a 500 in llama.cpp.
                 rejected = isinstance(e, httpx.HTTPStatusError) and (

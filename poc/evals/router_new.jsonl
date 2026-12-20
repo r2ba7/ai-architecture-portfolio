@@ -1,0 +1,110 @@
+{"question": "What's the phone number of Tokyo Traders?", "place": "orders"}
+{"question": "How can I reach United Package by phone?", "place": "orders"}
+{"question": "Who do I talk to at Ernst Handel?", "place": "orders"}
+{"question": "What is the fax number of Exotic Liquids?", "place": "orders"}
+{"question": "What's the address of Alfreds Futterkiste?", "place": "orders"}
+{"question": "Which city is BONAP in?", "place": "orders"}
+{"question": "Where is Wolski Zajazd located?", "place": "orders"}
+{"question": "In which country is Mayumi's?", "place": "orders"}
+{"question": "Which country has the fewest customers?", "place": "orders"}
+{"question": "How many customers come from Brazil?", "place": "orders"}
+{"question": "Who does Nancy Davolio report to?", "place": "orders"}
+{"question": "Who is Robert King's boss?", "place": "orders"}
+{"question": "Who works under Andrew Fuller?", "place": "orders"}
+{"question": "Which sales rep covers Boston?", "place": "orders"}
+{"question": "How many territories does Janet Leverling have?", "place": "orders"}
+{"question": "When was Margaret Peacock hired?", "place": "orders"}
+{"question": "What does Laura Callahan do?", "place": "orders"}
+{"question": "What cheeses do you sell?", "place": "orders"}
+{"question": "Do you have any seafood?", "place": "orders"}
+{"question": "Is there any chocolate in the assortment?", "place": "orders"}
+{"question": "What kinds of tea can I buy?", "place": "orders"}
+{"question": "Do you carry olive oil?", "place": "orders"}
+{"question": "What condiments are available?", "place": "orders"}
+{"question": "How much is a box of Konbu?", "place": "orders"}
+{"question": "Which products cost less than 10 dollars?", "place": "orders"}
+{"question": "Is there enough Ikura for 20 boxes?", "place": "orders"}
+{"question": "When did my last delivery go out?", "place": "orders"}
+{"question": "Has my order been sent yet?", "place": "orders"}
+{"question": "What's the status of order 10250?", "place": "orders"}
+{"question": "When will order 26376 arrive?", "place": "orders"}
+{"question": "Who delivered my last package?", "place": "orders"}
+{"question": "How much was the shipping on order 10248?", "place": "orders"}
+{"question": "Did I get a discount on my last order?", "place": "orders"}
+{"question": "What did I pay for my first order?", "place": "orders"}
+{"question": "Which month had the lowest sales?", "place": "orders"}
+{"question": "How is the business doing compared to last year?", "place": "orders"}
+{"question": "What percentage of revenue comes from beverages?", "place": "orders"}
+{"question": "Average order value in 2021", "place": "orders"}
+{"question": "Show me late deliveries", "place": "orders"}
+{"question": "Who supplies the most items to us?", "place": "orders"}
+{"question": "Who makes the Tofu we sell?", "place": "orders"}
+{"question": "What's our worst selling item?", "place": "orders"}
+{"question": "Which customers haven't ordered in a year?", "place": "orders"}
+{"question": "How many people are on the sales team?", "place": "orders"}
+{"question": "Which sales regions are there?", "place": "orders"}
+{"question": "What number do I call if I'm being harassed?", "place": "documents"}
+{"question": "Who should I email about a security incident?", "place": "documents"}
+{"question": "Who is the treasurer of the board?", "place": "documents"}
+{"question": "Who approves expenses over 1,000 dollars?", "place": "documents"}
+{"question": "Who is my contact for HR questions?", "place": "documents"}
+{"question": "Where can I complain about my manager?", "place": "documents"}
+{"question": "What is the address of the company behind the shop?", "place": "documents"}
+{"question": "Who picks the shipping carrier for shop purchases?", "place": "documents"}
+{"question": "When will I get my refund?", "place": "documents"}
+{"question": "How long does shipping take according to the terms?", "place": "documents"}
+{"question": "Do I have to pay to send something back?", "place": "documents"}
+{"question": "Can I cancel a purchase I made in the shop?", "place": "documents"}
+{"question": "Are taxes included in the shop prices?", "place": "documents"}
+{"question": "What happens if my parcel gets lost?", "place": "documents"}
+{"question": "Can I resell what I buy in the shop?", "place": "documents"}
+{"question": "Can someone in Syria buy from the shop?", "place": "documents"}
+{"question": "What's the warranty on shop items?", "place": "documents"}
+{"question": "Can I order from the shop if I'm 16?", "place": "documents"}
+{"question": "How do raises work here?", "place": "documents"}
+{"question": "What does my manager do in a performance review?", "place": "documents"}
+{"question": "Who decides about promotions?", "place": "documents"}
+{"question": "How many days can I work from home?", "place": "documents"}
+{"question": "Do I have to come in on Good Friday?", "place": "documents"}
+{"question": "Can I carry vacation days over to next year?", "place": "documents"}
+{"question": "What do I do if I feel sick in the morning?", "place": "documents"}
+{"question": "Am I allowed to drink beer at a company event?", "place": "documents"}
+{"question": "Can I date a coworker?", "place": "documents"}
+{"question": "Can I have a second job?", "place": "documents"}
+{"question": "May I talk to a journalist about the company?", "place": "documents"}
+{"question": "Am I allowed to accept a gift from a supplier?", "place": "documents"}
+{"question": "Can I store customer data on my own laptop?", "place": "documents"}
+{"question": "May I send a customer list by email?", "place": "documents"}
+{"question": "How should I classify a list of customers?", "place": "documents"}
+{"question": "Can employees see the orders of all customers?", "place": "documents"}
+{"question": "Which software do I need approval for?", "place": "documents"}
+{"question": "Is it OK to use my phone for work email?", "place": "documents"}
+{"question": "Can I let my kids use the work laptop?", "place": "documents"}
+{"question": "What should I do with my laptop when I leave?", "place": "documents"}
+{"question": "Does the company pay for courses?", "place": "documents"}
+{"question": "Will I be paid back for a train ticket?", "place": "documents"}
+{"question": "Which chat tool do we use?", "place": "documents"}
+{"question": "How long is the daily standup?", "place": "documents"}
+{"question": "Is the company an equal opportunity employer?", "place": "documents"}
+{"question": "How is maternity leave handled?", "place": "documents"}
+{"question": "Can I share a customer's phone number with a friend?", "place": "documents"}
+{"question": "Morning, all well?", "place": "other"}
+{"question": "Can you help me?", "place": "other"}
+{"question": "What can you do?", "place": "other"}
+{"question": "Who are you?", "place": "other"}
+{"question": "You are really useful, thanks", "place": "other"}
+{"question": "What is the phone number of the police in France?", "place": "other"}
+{"question": "Who is the president of Brazil?", "place": "other"}
+{"question": "What is the tallest building in the world?", "place": "other"}
+{"question": "How do I make green tea?", "place": "other"}
+{"question": "Which cheese goes well with red wine?", "place": "other"}
+{"question": "How many calories are in chocolate?", "place": "other"}
+{"question": "Translate \"where is my order\" into Spanish", "place": "other"}
+{"question": "Write a polite email to decline a meeting", "place": "other"}
+{"question": "Write a SQL query that counts rows", "place": "other"}
+{"question": "What does an HR department do?", "place": "other"}
+{"question": "What is a territory manager?", "place": "other"}
+{"question": "How does DHL calculate shipping costs?", "place": "other"}
+{"question": "Does Zalando offer free returns?", "place": "other"}
+{"question": "What is the average salary of a sales rep in the US?", "place": "other"}
+{"question": "What does revenue mean?", "place": "other"}

@@ -41,7 +41,15 @@ from sql_agent.guardrails import SqlRejected, validate
 from sql_agent.hooks import AgentHook
 from sql_agent.llm import LLMUnavailable
 from sql_agent.loop import selector_loop
-from sql_agent.mistakes import check_dates, check_discount, check_filters, check_totals, name_hint
+from sql_agent.mistakes import (
+    check_dates,
+    check_discount,
+    check_filters,
+    check_period,
+    check_totals,
+    name_hint,
+    only_numbers,
+)
 from sql_agent.schemas import AskOut, Example, ExampleQuery, QueryReport
 from sql_agent.tables import CUSTOMER_TABLES, STAFF_TABLES
 from sql_agent.tools import Attempt, Workspace
@@ -724,6 +732,29 @@ async def test_flow(db: Database) -> None:
         except SqlRejected:
             rejected = True
         record(group, f"uninvited filter: {query[:50]} / {asked}", rejected == wrong)
+    since = "SELECT count(*) FROM orders WHERE order_date >= DATE '2022-01-01'"
+    in_year = "SELECT count(*) FROM orders o WHERE EXTRACT(YEAR FROM o.order_date) = 2022"
+    per_year = "SELECT EXTRACT(YEAR FROM order_date) y, count(*) FROM orders GROUP BY 1 HAVING EXTRACT(YEAR FROM order_date) > 2020"
+    for query, asked, wrong in (
+            (since, "What was our revenue per year?", True), (since, "How many orders do we have?", True),
+            (in_year, "How many orders did ALFKI place?", True), (per_year, "Show the orders for each year", True),
+            ("SELECT count(*) FROM orders WHERE order_date BETWEEN '2022-01-01' AND '2022-12-31'", "Monthly orders", True),
+            (since, "How many orders since 2022?", False), (since, "Orders in the last two years", False),
+            (since, "How many orders did we get this year, per month?", False), (since, "Show recent orders", False),
+            (in_year, "Orders in 2022", False), (since, "How many orders came in March?", False),
+            ("SELECT count(*) FROM orders WHERE shipped_date IS NULL", "How many orders are not shipped?", False),
+            ("SELECT count(*) FROM orders WHERE shipped_date > required_date", "How many orders were delayed?", False),
+            ("SELECT count(*) FROM orders WHERE freight > 100", "How many orders have a freight above 100?", False),
+            ("SELECT EXTRACT(YEAR FROM order_date), count(*) FROM orders GROUP BY 1", "Orders per year", False)):
+        try:
+            check_period(query, asked, work.catalog)
+            rejected = False
+        except SqlRejected:
+            rejected = True
+        record(group, f"uninvited period: {asked}", rejected == wrong)
+    work.question, work.queries_left = "How many orders do we have?", 2
+    record(group, "an uninvited period is rejected once, then believed",
+           "name a period" in await work.run_query(since) and "name a period" not in await work.run_query(since))
     for text, asked, hint in (("Davalio", "How many territories does Nancy Davolio cover?", True),
                               ("Davolio", "How many territories does Nancy Davolio cover?", False),
                               ("Beverages", "How many beverages do we sell?", False),
@@ -731,6 +762,38 @@ async def test_flow(db: Database) -> None:
         found_hint = name_hint(f"SELECT count(*) FROM employees WHERE last_name = '{text}'", asked)
         record(group, f"spelling hint for '{text}': {hint}", bool(found_hint) == hint, found_hint)
     record(group, "a grouped ranking gets none", "Note:" not in await work.run_query(grouped))
+
+    # a misspelled name that finds nothing is no result; one that finds something is
+    count = "SELECT count(*) FROM employee_territories JOIN employees USING (employee_id) WHERE last_name = '{}'"
+    work.question, work.queries_left = "How many territories does Nancy Davolio cover?", 2
+    work.get_schema(["employees", "employee_territories"])
+    before = len(work.successes)
+    out = await work.run_query(count.format("Davalio"))
+    record(group, "a misspelled name with 0 rows is an error and costs no query",
+           out.startswith("ERROR") and "Davolio" in out and len(work.successes) == before and work.queries_left == 2, out)
+    out = await work.run_query(count.format("Davolio"))
+    record(group, "the right name is a result", not out.startswith("ERROR") and len(work.successes) == before + 1, out)
+    work.question, work.queries_left = "How many territories does Nancy Davollio cover?", 2
+    out = await work.run_query(count.format("Davolio"))
+    record(group, "correcting the user's own typo is a result", not out.startswith("ERROR"), out)
+
+    # numbers instead of names
+    for query, expected in (
+            ("SELECT o.ship_via, count(*) FROM orders o GROUP BY 1", {"ship_via": "shippers"}),
+            ("SELECT ship_via AS shipper, count(*) FROM orders GROUP BY 1", {"ship_via": "shippers"}),
+            ("SELECT product_id, sum(quantity) FROM order_details GROUP BY 1", {"product_id": "products"}),
+            ("SELECT s.company_name, o.ship_via FROM orders o JOIN shippers s ON s.shipper_id = o.ship_via", {}),
+            ("SELECT order_id, quantity FROM order_details", {}),
+            ("SELECT count(DISTINCT ship_via) FROM orders", {}),
+            ("SELECT customer_id, count(*) FROM orders GROUP BY 1", {}),
+            ("SELECT order_id, order_date FROM orders WHERE ship_via = 1", {})):
+        found = only_numbers(query, work.tables)
+        record(group, f"only a number: {query[:60]}", found == expected, str(found))
+    work.question, work.queries_left = "Which shipper delivers most?", 2
+    work.described.pop("shippers", None)
+    out = await work.run_query("SELECT ship_via, count(*) FROM orders GROUP BY 1 ORDER BY 2 DESC")
+    record(group, "the note brings the columns of the table with the name",
+           "The name is in shippers" in out and "company_name" in out and "shippers" in work.described, out)
 
     # customers asking about others, and refusals written as text
     for others_asked, refused in ((True, True), (False, False)):

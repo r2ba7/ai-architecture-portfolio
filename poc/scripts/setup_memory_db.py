@@ -127,7 +127,7 @@ ALTER TABLE logs.steps
     ADD COLUMN IF NOT EXISTS prompt_id TEXT,            -- <service>.<stage>.<action>
     ADD COLUMN IF NOT EXISTS prompt_version INTEGER,    -- NULL if MLflow was not running
     ADD COLUMN IF NOT EXISTS prompt_fingerprint TEXT,   -- of its text
-    ADD COLUMN IF NOT EXISTS memory_tokens INTEGER;     -- part of input_tokens, estimated
+    ADD COLUMN IF NOT EXISTS memory_tokens INTEGER;     -- part of input_tokens
 CREATE INDEX IF NOT EXISTS steps_prompt_idx ON logs.steps(prompt_id, prompt_version);
 
 CREATE TABLE IF NOT EXISTS logs.background_calls (

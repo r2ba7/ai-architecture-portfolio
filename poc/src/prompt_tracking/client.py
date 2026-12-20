@@ -61,17 +61,25 @@ async def data_changed(name: str) -> None:
         log.warning("New version of %s not recorded yet: %s", name, type(e).__name__)
 
 
+def _setup() -> list[dict]:
+    from .setup import setup  # only tests need it; the services import this file too
+
+    return [{"name": d.name, "source": d.source, "lines": d.lines} for d in setup()]
+
+
 def save_test_run(
     test: str, name: str, prompts: Iterable[Prompt], metrics: dict[str, float],
     settings_used: dict[str, str | int | float | bool] | None = None, misses: Iterable[str] = (),
     questions: Iterable[Questions] = (), depends_on: Iterable[str] = (),
 ) -> None:
     """Save the score of a test in MLflow, with the versions of the prompts it measured and of the
-    data it depends on: its questions, and DOCUMENTS or DATABASE if the answers come from there."""
+    data it depends on: its questions, the models and settings, and DOCUMENTS or DATABASE if the
+    answers come from there."""
     body = {
         "test": test, "name": name, "metrics": metrics, "settings": settings_used or {},
         "prompts": [{"id": p.id, "fingerprint": p.fingerprint} for p in prompts],
         "misses": list(misses), "depends_on": list(depends_on),
+        "setup": _setup(),
         "questions": [{"name": q.name, "lines": q.lines} for q in questions],
     }
     try:

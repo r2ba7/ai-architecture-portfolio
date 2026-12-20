@@ -1,11 +1,12 @@
 """The router: which part of the system should answer a question?
 
 Qwen answers with one letter instead of a sentence. That is a single step for the model, about
-0.12 s, and the probability of each letter says how sure it is. On 271 labelled questions it got
-259 right; a separate small decision model with Qwen as its second opinion got 252
-(scripts/test_guard_and_router.py).
+0.13 s, and the probability of each letter says how sure it is. It can't know our customers and
+products, so code looks up the names in the question and tells it what they are. Measured with
+scripts/test_guard_and_router.py.
 """
 
+import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,8 +20,11 @@ from sql_agent.llm import GatewayChat
 from . import settings
 from .clients import ServiceError
 from .llm_step import template
-from .prompts import ROUTE_PROMPT
+from .names import FOR_CUSTOMERS, FOR_STAFF, NameList
+from .prompts import ROUTE_PROMPT, ROUTE_TEXTS
 from .trace import llm_use, trace
+
+log = logging.getLogger("chat")
 
 Route = Literal["documents", "orders", "other"]
 LETTERS: dict[str, Route] = {"A": "documents", "B": "orders", "C": "other"}  # as in ROUTE_PROMPT
@@ -38,20 +42,39 @@ class Choice:
 
 
 class Router:
-    def __init__(self, build_llm: Callable[..., GatewayChat]) -> None:
+    def __init__(self, build_llm: Callable[..., GatewayChat], names: NameList) -> None:
+        self._names = names
         self._chain = template(ROUTE_PROMPT) | build_llm(max_tokens=1, temperature=0).bind(
             logprobs=True, top_logprobs=20)
 
-    async def route(self, question: str) -> Choice:
+    async def route(self, question: str, role: str) -> Choice:
         with trace().step("route", "router", question=question) as step:
+            names = await self._find_names(question, role)
             try:
-                message = await self._chain.ainvoke({"message": question})
+                message = await self._chain.ainvoke({"message": question, "names": name_lines(names)})
             except openai.OpenAIError as e:
                 raise ServiceError("LLM Gateway", e) from e
             use = step.llm = llm_use(message, ROUTE_PROMPT)
             letter, probability = read_letter(message)
-            step.output = {"route": LETTERS[letter], "probability": probability, "provider": use.provider}
+            step.output = {"route": LETTERS[letter], "probability": probability, "provider": use.provider,
+                           "names": names}
         return Choice(LETTERS[letter], probability, use.provider)
+
+
+    async def _find_names(self, question: str, role: str) -> dict[str, str]:
+        try:
+            known = await self._names.get()
+        except ServiceError as e:
+            log.warning("Routing without the list of names: %s", e)
+            return {}
+        return known.find(question, FOR_CUSTOMERS if role == "customer" else FOR_STAFF)
+
+
+def name_lines(names: dict[str, str]) -> str:
+    if not names:
+        return ""
+    lines = "\n".join(ROUTE_TEXTS["name"].format(name=n, kind=k) for n, k in names.items())
+    return ROUTE_TEXTS["names"].format(lines=lines)
 
 
 def read_letter(message: AIMessage) -> tuple[str, float | None]:

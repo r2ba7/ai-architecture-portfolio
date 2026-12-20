@@ -73,12 +73,9 @@ def services() -> list[list[Service]]:
             Service("qwen", model_settings.QWEN_PORT, python("models.qwen.serve:run")),
             Service("reranker", model_settings.RERANKER_PORT, python("models.reranker.app:run")),
             Service("guard", model_settings.GUARD_PORT, python("models.guard.app:run")),
-            Service("decision", model_settings.DECISION_PORT, python("models.decision.app:run")),
         ],
         [
             Service("llm-gateway", model_settings.GATEWAY_PORT, python("models.llm_gateway.app:run")),
-            Service("decision-gateway", model_settings.DECISION_GATEWAY_PORT,
-                    python("models.decision_gateway.app:run")),
         ],
         [
             Service("sql-agent", sql_agent_settings.SQL_AGENT_PORT, python("sql_agent.app:run")),

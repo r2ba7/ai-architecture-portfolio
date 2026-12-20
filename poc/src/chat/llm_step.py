@@ -1,15 +1,17 @@
 """One call in which the LLM fills in a form, recorded with the prompt it used."""
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
 
 import openai
+from langchain_core.messages import BaseMessage
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
 from prompt_tracking.prompt import Prompt
+from sql_agent.llm import GatewayChat
 
 from .clients import ServiceError
 from .trace import llm_use, trace
@@ -23,13 +25,14 @@ def template(prompt: Prompt) -> ChatPromptTemplate:
 
 class LLMStep:
     def __init__(
-        self, name: str, prompt: Prompt, build_llm: Callable[..., ChatOpenAI], max_tokens: int
+        self, name: str, prompt: Prompt, build_llm: Callable[..., GatewayChat], max_tokens: int
     ) -> None:
         if prompt.output is None:
             raise ValueError(f"{prompt.id} has no form to fill in")
         self.name, self.prompt = name, prompt
         self._template = template(prompt)
-        self._llm = build_llm(max_tokens, temperature=0).with_structured_output(
+        self._model = build_llm(max_tokens, temperature=0)
+        self._llm = self._model.with_structured_output(
             prompt.output, method="json_schema", include_raw=True)
 
     async def __call__(self, logged: dict[str, Any], **inputs: str) -> BaseModel | None:
@@ -39,14 +42,14 @@ class LLMStep:
         messages = self._template.format_messages(**inputs)
         with trace().step("llm", self.name, **logged) as step:
             try:
-                result = await self._llm.ainvoke(messages)
+                # Counted while the LLM works, so that nobody waits for it.
+                result, memory_tokens = await asyncio.gather(
+                    self._llm.ainvoke(messages), self._count(messages, inputs.get("memory")))
             except openai.OpenAIError as e:
                 raise ServiceError("LLM Gateway", e) from e
             use = step.llm = llm_use(result["raw"], self.prompt)
-            if "memory" in inputs:
-                # The provider only counts the whole prompt, so this is the memory's share of it.
-                sent = sum(len(m.text) for m in messages)
-                use.memory_tokens = round(use.input_tokens * len(inputs["memory"]) / sent)
+            if use.provider == "qwen":  # another model has other tokens
+                use.memory_tokens = memory_tokens
             if result["parsed"] is None:
                 log.warning("%s gave no valid result: %r", self.name, result["parsing_error"])
                 step.error = "no valid result"
@@ -54,3 +57,6 @@ class LLMStep:
             else:
                 step.output = result["parsed"].model_dump(mode="json")
         return result["parsed"]
+
+    async def _count(self, messages: list[BaseMessage], part: str | None) -> int | None:
+        return await self._model.count_part(messages, part) if part else None

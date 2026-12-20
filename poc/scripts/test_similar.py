@@ -29,7 +29,7 @@ from qdrant_client import AsyncQdrantClient
 from chat import settings
 from chat.clients import ServiceError, Services
 from chat.graph import llm_builder
-from chat.names import Names
+from chat.names import NameList, Names
 from chat.prompts import ROUTE_PROMPT
 from chat.router import Router
 from chat.similar import Answered, SectionRef, SimilarQuestions, without_names
@@ -56,7 +56,8 @@ async def matching() -> bool:
     times: list[float] = []
     async with httpx.AsyncClient(timeout=60) as http:
         qdrant, services = AsyncQdrantClient(url=settings.QDRANT_URL), Services(http)
-        similar, router = SimilarQuestions(qdrant, services, COLLECTION), Router(llm_builder(http))
+        similar, router = SimilarQuestions(qdrant, services, COLLECTION), Router(
+            llm_builder(http), NameList(services))
         progress = Progress("Matching", 2 * len(PAIRS) + len(OTHER_PLACE))
         cases = [(a, b, place, place) for a, b, place in PAIRS]
         cases += [(b, a, place, place) for a, b, place in PAIRS]
@@ -69,7 +70,7 @@ async def matching() -> bool:
                          sections=SECTION if place == "documents" else [])])
             start = time.perf_counter()
             choice, match = await asyncio.gather(
-                router.route(new), similar.find(new, "employee"))
+                router.route(new, "employee"), similar.find(new, "employee"))
             times.append((time.perf_counter() - start) * 1000)
             overruled = match and choice.sure and match.place != choice.place
             if i < len(cases):

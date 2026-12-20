@@ -31,9 +31,11 @@ from .mistakes import (
     check_dates,
     check_discount,
     check_filters,
+    check_period,
     check_placeholders,
     check_totals,
     name_hint,
+    only_numbers,
 )
 from .schemas import Example
 from .tables import CUSTOMER_ROLE, tables_for
@@ -83,6 +85,7 @@ class Workspace:
     catalog: dict[str, Table]
     find_tables: Callable[[str], Awaitable[list[str]]] | None = None  # for need_table, once
     queries_left: int = settings.MAX_QUERIES
+    asked_about_period: bool = False  # only once: the question may name one in words we don't know
     question: str = ""  # to compare names with
     attempts: list[Attempt] = field(default_factory=list)
     described: dict[str, str] = field(default_factory=dict)
@@ -198,6 +201,12 @@ class Workspace:
             check_discount(valid.written)
             check_filters(valid.written, self.question)
             check_placeholders(valid.written)
+            if not self.asked_about_period:
+                try:
+                    check_period(valid.written, self.question, self.catalog)
+                except SqlRejected:
+                    self.asked_about_period = True
+                    raise
         except SqlRejected as e:
             return self._failed(purpose, query, f"{ERROR}: {e}")
         if self._names_other_customer(valid.sql):
@@ -217,6 +226,11 @@ class Workspace:
             return self._failed(purpose, valid.sql, explain(e, valid.sql, self.catalog, valid.tables))
         except (psycopg.Error, TimeoutError) as e:
             return self._failed(purpose, valid.sql, explain(e, valid.sql, self.catalog, valid.tables))
+        misspelled = name_hint(valid.written, self.question)
+        if misspelled and _is_nothing(result):
+            # Not a result: "0 orders" for a name nobody asked about would confuse the reviewer.
+            self.queries_left += 1
+            return self._failed(purpose, valid.sql, f"{ERROR}: nothing found.{misspelled}")
         self.attempts.append(Attempt(
             purpose, valid.sql, query=valid, result=result, started_at=started_at,
             duration_ms=round((time.perf_counter() - start) * 1000)))
@@ -224,10 +238,20 @@ class Workspace:
             return ("0 rows. Only this user's own rows are visible: if the question names another "
                     "company or person, call cannot_answer with other_customer_data.")
         if self.identity.role == CUSTOMER_ROLE and "customers" in valid.tables:
-            return (f"{render(result)}\nThis is only the user's own data. It says nothing about other "
+            return (f"{render(result)}{self._missing_names(valid.written)}\nThis is only the user's own data. It says nothing about other "
                     "companies: if the question is about them, call cannot_answer with other_customer_data.")
-        return (render(result) + repeated_hint(valid.written, result)
-                + name_hint(valid.written, self.question))
+        return (render(result) + repeated_hint(valid.written, result) + misspelled
+                + self._missing_names(valid.written))
+
+    def _missing_names(self, query: str) -> str:
+        """A result that says "shipper 1" instead of the name: say where the name is."""
+        note = ""
+        for column, table in only_numbers(query, self.tables).items():
+            note += (f"\nNote: {column} is only a number, which says nothing to the user. The name is in "
+                     f"{table}: join it, if the answer says which one it is.")
+            if table not in self.described:
+                note += f"\n{self.get_schema([table])}"
+        return note
 
     def _names_other_customer(self, query: str) -> bool:
         """A customer's query compares customer_id with someone else's code. RLS would return no
@@ -247,6 +271,11 @@ class Workspace:
         return f"{error} ({self.queries_left} queries left)"
 
 
+def _is_nothing(result: QueryResult) -> bool:
+    """No rows, or one row of zeros and NULLs, as COUNT and SUM return it."""
+    return not result.rows or (len(result.rows) == 1 and not any(result.rows[0]))
+
+
 def repeated_hint(query: str, result: QueryResult) -> str:
     """A "top 5 products" query without GROUP BY returns the 5 biggest order lines instead. The
     same name in several rows gives it away."""
@@ -263,10 +292,12 @@ def repeated_hint(query: str, result: QueryResult) -> str:
 
 def render(result: QueryResult, max_rows: int = settings.MAX_LLM_ROWS,
            max_cell: int = settings.MAX_LLM_CELL) -> str:
-    """Compact text table for the model."""
+    """Compact text table for the model. Of a long result only the first rows."""
     if not result.rows:
         return "0 rows"
-    shown = result.rows[:max_rows]
+    shown = result.rows
+    if len(shown) > max_rows:
+        shown = shown[:min(max_rows, settings.LONG_RESULT_ROWS)]
     count = f"{len(result.rows)} row{'s' if len(result.rows) != 1 else ''}"
     if result.truncated:
         count = f"More than {len(result.rows)} rows (cut off; use COUNT or SUM for totals)"

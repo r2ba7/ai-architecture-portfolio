@@ -41,7 +41,8 @@ class LLMUse(BaseModel):
     provider: str
     model: str
     input_tokens: int
-    # Of the input: summaries and earlier turns, estimated. None: this call gets no memory.
+    # Of the input: summaries and earlier turns, counted by Qwen's tokenizer. None: no memory in
+    # this call, or another provider answered.
     memory_tokens: int | None = None
     cached_input_tokens: int | None = None  # read from the KV cache
     output_tokens: int  # reasoning included

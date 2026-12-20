@@ -73,7 +73,10 @@ EXAMPLE_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_EXAMPLE_OUTPUT_TOKENS", "2000")
 
 # Result sizes
 MAX_ROWS = int(os.getenv("SQL_AGENT_MAX_ROWS", "100"))  # rows fetched and returned
-MAX_LLM_ROWS = int(os.getenv("SQL_AGENT_MAX_LLM_ROWS", "20"))  # rows shown to the model
+MAX_LLM_ROWS = int(os.getenv("SQL_AGENT_MAX_LLM_ROWS", "20"))  # up to this many, the model sees all
+# Of a longer result it only sees the first ones and the number of rows. Writing out a long list
+# uses up its output tokens, and then there is no answer at all.
+LONG_RESULT_ROWS = int(os.getenv("SQL_AGENT_LONG_RESULT_ROWS", "10"))
 MAX_LLM_CELL = int(os.getenv("SQL_AGENT_MAX_LLM_CELL", "60"))  # characters per value
 REPORT_ROWS = int(os.getenv("SQL_AGENT_REPORT_ROWS", "20"))  # rows per query in the report
 MAX_CELL = int(os.getenv("SQL_AGENT_MAX_CELL", "500"))

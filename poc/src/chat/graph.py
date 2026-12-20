@@ -40,6 +40,7 @@ from .checks import renumber_citations
 from .clients import ServiceError, Services
 from .document_agent import DocumentAgent
 from .memory import Remembering, Topic
+from .names import NameList
 from .prompts import BLOCKED_REPLY, SMALL_TALK_REPLY
 from .retrieval import Retriever, Source
 from .router import Router
@@ -210,7 +211,7 @@ def build_graph(
     build_llm: BuildLLM,
 ) -> CompiledStateGraph:
     part_graph = build_part_graph(services, retriever, remembering, build_llm)
-    router = Router(build_llm)
+    router = Router(build_llm, NameList(services))
 
     async def guard(state: ChatState) -> dict[str, Any]:
         show("understand")
@@ -236,7 +237,7 @@ def build_graph(
     async def route(question: str, heading: str, state: ChatState) -> tuple[Part, bool]:
         """(the part with its place, whether the router was sure)."""
         choice, match = await asyncio.gather(
-            router.route(question), similar.find(question, state["role"]))
+            router.route(question, state["role"]), similar.find(question, state["role"]))
         if match and choice.sure and match.place != choice.place:
             match = None  # similar words, but about something else
         return Part(question=question, heading=heading, place=match.place if match else choice.place,

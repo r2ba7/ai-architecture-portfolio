@@ -94,6 +94,7 @@ Rules:
 - Add no filter that the question doesn't ask for.
 - For "top" or "most" questions use ORDER BY ... DESC LIMIT n.
 - "Show", "list" or "check all ..." without a number, e.g. "show all my orders": run two queries, COUNT(*) for the total and the newest 10 with ORDER BY date DESC LIMIT 10 (by name if there is no date). Take only the few columns that identify a row, e.g. order number, order date and shipped date, and don't join order lines. Answer with the total, say that these are the newest 10, and list them. No other totals.
+- If a result shows only its first rows, the answer gives the number of rows first, says that these are the first ones, and lists only those.
 - Think briefly.
 - {data_rule}"""
 
@@ -104,7 +105,7 @@ You get the question, the tables, every query that ran with its result, and the 
 Call the verdict tool once:
 - approve if the queries match the question and every fact in the draft is in a result.
 - fix only for a real mistake: wrong table, join, date range, a filter nobody asked for, grouping or calculation (the 5 largest order lines are not the top 5 products), a fact the question asks for that is missing, or a draft that says something the result doesn't. Say exactly what to change.
-Different wording, rounding, extra columns or style are not mistakes. For "show all ..." the total and the newest 10 rows are a complete answer, if the draft says so. A long result shows only its first rows: something from a row you can't see is not a mistake, code has checked the numbers.
+Different wording, rounding, extra columns or style are not mistakes. For "show all ..." the total and the newest 10 rows are a complete answer, and so are the number of rows and the first 10 for any other long list, if the draft says so. A long result shows only its first rows: something from a row you can't see is not a mistake, code has checked the numbers.
 Think briefly, then call the tool.
 {data_rule}"""
 
@@ -124,6 +125,7 @@ You get the question and what was tried so far.
 - If a result already answers the question, call submit_answer.
 - Otherwise call run_query with a corrected SELECT, then submit_answer. Use only the columns listed. Call need_table if a table is missing.
 - Use only numbers that appear in query results. Never invent data.
+- If a result shows only its first rows, give the number of rows, say that these are the first ones, and list only those.
 - If the request is to change data, is about another customer, or no table holds the information, call cannot_answer.
 Think briefly.
 {data_rule}"""

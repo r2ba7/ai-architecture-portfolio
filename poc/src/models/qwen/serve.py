@@ -14,15 +14,42 @@ from pathlib import Path
 from .. import settings
 
 
-def find_device(exe: str, name: str) -> str:
-    """llama-server's number for the GPU with this name, e.g. Vulkan0."""
+def find_device(exe: str, wanted: str) -> str | None:
+    """llama-server's number for the GPU to use, e.g. Vulkan0, looked up at every start because the
+    numbers can change. None: there is no GPU.
+
+    wanted: "auto" or a part of the GPU's name. Auto prefers a GPU with its own memory, because one
+    inside the processor uses the normal RAM and is many times slower. Of several, the one with the
+    most free memory.
+    """
     listed = subprocess.run([exe, "--list-devices"], capture_output=True, text=True,
                             encoding="utf-8", errors="replace", timeout=60, check=True).stdout
-    devices = re.findall(r"^\s+(\w+): (.+)$", listed, re.MULTILINE)
-    for number, description in devices:
-        if name.lower() in f"{number}: {description}".lower():
-            return number
-    sys.exit(f"No GPU named {name!r} (set QWEN_DEVICE in .env). Found:\n{listed}")
+    found = re.findall(r"^\s+(\w+): (.+) \(\d+ MiB, (\d+) MiB free\)$", listed, re.MULTILINE)
+    if wanted.lower() != "auto":
+        found = [d for d in found if wanted.lower() in d[1].lower()]
+        if not found:
+            sys.exit(f"No GPU named {wanted!r} (QWEN_DEVICE in .env). Found:\n{listed}")
+    if not found:
+        return None
+    integrated = integrated_gpus()
+    number, name, free = max(found, key=lambda d: (d[1].strip() not in integrated, int(d[2])))
+    print(f"GPU: {name} ({free} MiB free)", flush=True)
+    return number
+
+
+def integrated_gpus() -> set[str]:
+    """Names of the GPUs inside the processor, from the Vulkan tool that comes with the graphics
+    driver. Empty if it isn't there: then only the free memory counts."""
+    exe = shutil.which("vulkaninfo")
+    if not exe:
+        return set()
+    try:
+        listed = subprocess.run([exe, "--summary"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {name.strip() for kind, name in re.findall(
+        r"deviceType\s*=\s*(\w+)\s+deviceName\s*=\s*(.+)", listed) if "INTEGRATED" in kind}
 
 
 def build_command() -> list[str]:
@@ -41,8 +68,12 @@ def build_command() -> list[str]:
         "--n-gpu-layers", settings.QWEN_GPU_LAYERS,
         "--jinja",  # use the model's own chat template (needed for tool calling)
     ]
-    if settings.QWEN_GPU_LAYERS != "0" and settings.QWEN_DEVICE:
-        cmd += ["--device", find_device(exe, settings.QWEN_DEVICE)]
+    if settings.QWEN_GPU_LAYERS != "0":
+        device = find_device(exe, settings.QWEN_DEVICE)
+        if device:
+            cmd += ["--device", device]
+        else:
+            print("No GPU found: Qwen runs on the processor, which is much slower.", flush=True)
     return cmd
 
 

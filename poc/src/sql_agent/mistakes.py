@@ -5,7 +5,8 @@ and SUM(o.freight) come out far too high. The foreign keys tell which side of a 
 
 Discounts: unit_price * quantity of an order line is not what the customer paid.
 
-Filters: leaving out discontinued products also leaves out what they sold in the past.
+Filters: leaving out discontinued products also leaves out what they sold in the past. And a small
+model sometimes limits the dates ("since 2022") though the question is about all of them.
 
 Names: a small model sometimes miscopies one ("Davalio" for "Davolio") and then finds nothing.
 
@@ -25,6 +26,17 @@ from .guardrails import DIALECT, SqlRejected, visible_ctes
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 BEFORE_DISCOUNT = {"gross", "list", "before", "undiscounted", "full"}  # in the column alias
 ABOUT_CATALOG = re.compile(r"discontinu|active|current|still|no longer|available|in stock", re.IGNORECASE)
+# "per year" groups the dates, it doesn't limit them.
+GROUPING = re.compile(
+    r"\b(per|each|every|by|for each|in each) (calendar )?(day|week|month|quarter|year)\b"
+    r"|\b(daily|weekly|monthly|quarterly|yearly|annual|annually)\b|\byear[- ]by[- ]year\b", re.IGNORECASE)
+ABOUT_TIME = re.compile(
+    r"\b(19|20)\d\d\b|\d{1,2}[./-]\d{1,2}|\b(january|february|march|april|may|june|july|august|september|october"
+    r"|november|december|(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b|to(day|night)|yesterday|tomorrow|now"
+    r"|current\w*|recent\w*|late\w*|last|past|previous|next|this|ago|since|until|till|before|after|between|during"
+    r"|old\w*|new\w*|first|early|earli\w+|still|yet|already|overdue|season\w*|spring|summer|autumn|fall|winter"
+    r"|christmas|easter|weekends?|\w+days?|weeks?|months?|quarters?|years?|q[1-4]|h[12]|decade\w*|century)\b",
+    re.IGNORECASE)
 LINE_WORDS = {"line", "lines", "item", "items"}
 
 
@@ -58,6 +70,29 @@ def check_filters(query: str, question: str) -> None:
                           "sales count too. Remove that filter.")
 
 
+def check_period(query: str, question: str, catalog: dict[str, Table]) -> None:
+    """Raise SqlRejected if dates are limited and the question has no word about time."""
+    if ABOUT_TIME.search(GROUPING.sub(" ", question)):
+        return
+    tree = sqlglot.parse_one(query, read=DIALECT)
+    used = {t.name.lower() for t in tree.find_all(exp.Table)} & set(catalog)
+    dates = {c.name for t in used for c in catalog[t].columns if c.type.startswith(("timestamp", "date"))}
+
+    def has_date(part: exp.Expression) -> bool:
+        return any(c.name.lower() in dates for c in part.find_all(exp.Column))
+
+    for clause in tree.find_all(exp.Where, exp.Having, exp.Join):
+        for node in clause.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.NEQ, exp.Between, exp.In):
+            sides = [x for x in node.iter_expressions()]
+            limited = [x for x in sides if has_date(x)]
+            fixed = [x for x in sides if not has_date(x) and x.find(exp.Literal)]
+            if limited and fixed:
+                raise SqlRejected(
+                    f"The question doesn't name a period, but the query only counts "
+                    f"{node.sql(dialect=DIALECT)}. Remove that filter. Only if the question really asks for "
+                    "that period, send the same query again.")
+
+
 def check_placeholders(query: str) -> None:
     """Raise SqlRejected if a value of a similar question's query was not filled in."""
     for value in sqlglot.parse_one(query, read=DIALECT).find_all(exp.Literal):
@@ -78,6 +113,18 @@ def name_hint(query: str, question: str) -> str:
             if close:
                 return f"\nNote: the query says '{word}', but the question says '{close[0]}'. Check the spelling."
     return ""
+
+
+def only_numbers(query: str, catalog: dict[str, Table]) -> dict[str, str]:
+    """Result columns that are the number of something with a name, like ship_via, if the query
+    doesn't use the table with the name: column -> that table. An order has no name."""
+    tree = sqlglot.parse_one(query, read=DIALECT)
+    used = {t.name.lower() for t in tree.find_all(exp.Table)}
+    references = {c.name: c.references.split(".")[0] for t in used & set(catalog)
+                  for c in catalog[t].columns if c.references and "int" in c.type}
+    shown = [s.unalias().name.lower() for s in tree.selects if isinstance(s.unalias(), exp.Column)]
+    return {c: references[c] for c in shown
+            if c in references and references[c] in catalog and references[c] not in {*used, "orders"}}
 
 
 def check_dates(query: str, catalog: dict[str, Table]) -> None:

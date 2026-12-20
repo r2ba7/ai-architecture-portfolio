@@ -51,6 +51,17 @@ class GatewayChat(ChatOpenAI):
         return payload
 
 
+    async def count_part(self, messages: list[BaseMessage], part: str) -> int | None:
+        """How many of Qwen's tokens belong to this part of the messages. None: it can't count now."""
+        try:
+            counted = await self.root_async_client.with_options(max_retries=0, timeout=15).post(
+                "/tokens/part", cast_to=dict[str, int],
+                body={"messages": self._get_request_payload(messages)["messages"], "part": part})
+        except openai.OpenAIError:
+            return None
+        return counted["tokens"]
+
+
 def build_llm() -> GatewayChat:
     return GatewayChat(
         base_url=f"{settings.GATEWAY_URL}/v1",

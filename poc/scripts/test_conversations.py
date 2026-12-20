@@ -31,10 +31,11 @@ from ops_assistant.monitor import Monitor, Usage, monitor
 from ops_assistant.prompt_versions import versions
 from ops_assistant.routes import chat
 
-ALFKI = User("ALFKI", "customer", "ALFKI")
-ANATR = User("ANATR", "customer", "ANATR")
-EMPLOYEE = User("employee", "employee", None)
-ADMIN = User("admin", "admin", None)
+# No real user has these names, so real conversations and summaries stay out of it.
+ALFKI = User("test-alfki", "customer", "ALFKI")
+ANATR = User("test-anatr", "customer", "ANATR")
+EMPLOYEE = User("test-employee", "employee", None)
+ADMIN = User("test-admin", "admin", None)
 
 DATABASE = {
     "question": "How many?", "tables": ["orders"], "status": "answered", "answer": "1", "answered_by": "agent",
@@ -246,9 +247,9 @@ async def test_isolation(a: httpx.AsyncClient, others: dict[str, httpx.AsyncClie
         check("the database layer refuses to write to it", True)
 
 
-async def denied(query: str, username: str = "ANATR") -> bool:
+async def denied(query: str, user: User = ANATR) -> bool:
     try:
-        async with scoped_connection("customer", username, username) as conn:
+        async with scoped_connection(user.role, user.customer_id, user.username) as conn:
             await conn.execute(query)
     except psycopg.errors.InsufficientPrivilege:
         return True
@@ -260,25 +261,25 @@ async def test_database(cid: str) -> None:
     async with pool.connection() as conn:
         count = await (await conn.execute("SELECT count(*) FROM memory.conversations")).fetchone()
     check("no identity, no rows", count == (0,))
-    async with scoped_connection("employee", None, "ALFKI") as conn:
+    async with scoped_connection("employee", None, ALFKI.username) as conn:
         count = await (await conn.execute("SELECT count(*) FROM memory.conversations")).fetchone()
     check("same name with another role sees nothing", count == (0,))
     check("can't create a conversation for someone else", await denied(
         "INSERT INTO memory.conversations (conversation_id, username, role, customer_id) "
-        f"VALUES ('{uuid4()}', 'ALFKI', 'customer', 'ALFKI')"))
+        f"VALUES ('{uuid4()}', 'test-alfki', 'customer', 'ALFKI')"))
     check("can't add a turn to someone else's", await denied(
         "INSERT INTO memory.conversation_history (conversation_id, turn, message, answer) "
         f"VALUES ('{cid}', 99, 'x', 'x')"))
     check("the Backend can't change the owner", await denied(
-        "UPDATE memory.conversations SET username = 'ANATR'", "ALFKI"))
+        "UPDATE memory.conversations SET username = 'test-anatr'", ALFKI))
     check("the Backend can't change a saved turn", await denied(
-        "UPDATE memory.conversation_history SET answer = 'x'", "ALFKI"))
-    check("the Backend can't delete", await denied("DELETE FROM memory.conversations", "ALFKI"))
+        "UPDATE memory.conversation_history SET answer = 'x'", ALFKI))
+    check("the Backend can't delete", await denied("DELETE FROM memory.conversations", ALFKI))
     for table in ("steps", "retrieved_passages", "background_calls", "judgements", "system_metrics"):
         check(f"the Backend can't read logs.{table}", await denied(f"SELECT 1 FROM logs.{table}"))
     check("a user's summary is hidden from others", await denied(
         "INSERT INTO memory.user_summaries (username, role, customer_id, summary) "
-        "VALUES ('ALFKI', 'customer', 'ALFKI', 'x')"))
+        "VALUES ('test-alfki', 'customer', 'ALFKI', 'x')"))
     tables = rows(
         "SELECT schemaname || '.' || tablename, has_any_column_privilege("
         "'ops_sql_agent', schemaname || '.' || tablename, 'SELECT, INSERT, UPDATE') "
@@ -493,11 +494,10 @@ async def test_failures(a: httpx.AsyncClient, employee: httpx.AsyncClient, cid: 
           and new["turn"] is old["turn"] is None)
 
 
-def clean_up(kept: list[tuple]) -> None:
+def clean_up() -> None:
     with superuser() as conn:
-        conn.execute("DELETE FROM memory.user_summaries")
-        for row in kept:  # summaries that were there before the test
-            conn.execute("INSERT INTO memory.user_summaries VALUES (%s, %s, %s, %s, %s)", row)
+        conn.execute("DELETE FROM memory.user_summaries WHERE username = ANY(%s)",
+                     ([u.username for u in (ALFKI, ANATR, EMPLOYEE, ADMIN)],))
         ids = [UUID(c) for c in created]
         conn.execute("DELETE FROM memory.conversations WHERE conversation_id = ANY(%s)", (ids,))
         left = conn.execute(
@@ -514,13 +514,6 @@ async def main() -> bool:
     memory._summarize = fake_summarize
     versions._known = {("chat.documents.answer", "abc123"): 7}  # as if MLflow knew only this one
     versions._asked = float("inf")  # and is never asked
-    # Conversations that ended before the test must not be summarized by the fake LLM.
-    if rows("SELECT 1 FROM memory.conversations WHERE ended_at IS NOT NULL AND remembered_at IS NULL"):
-        print("Some real conversations wait for their summary. Ask a question in a new one first.")
-        return False
-    kept = rows("SELECT username, role, customer_id, summary, updated_at FROM memory.user_summaries")
-    with superuser() as conn:
-        conn.execute("DELETE FROM memory.user_summaries")
     await pool.open()
     try:
         async with (client(ALFKI) as a, client(ANATR) as b, client(EMPLOYEE) as e, client(ADMIN) as d):
@@ -538,7 +531,7 @@ async def main() -> bool:
             test_langfuse()
     finally:
         await background.stop()
-        clean_up(kept)
+        clean_up()
         await pool.close()
     print(f"\n{checks - failures}/{checks} passed")
     return failures == 0

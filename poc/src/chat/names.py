@@ -1,4 +1,9 @@
-"""Takes names, codes and numbers out of questions and queries before they are stored.
+"""The names in the sales database: what is a name in a question?
+
+For the router, find() says what the names in a question are ("Mayumi's" is a supplier), because a
+model can't know our customers and products.
+
+Before a question or query is stored, names, codes and numbers are taken out of it.
 
 "How many orders did Wolski Zajazd place in 2016?" becomes "How many orders did [customer] place in
 [year]?". The names come from the sales database (customers, people, suppliers, products, places),
@@ -24,6 +29,11 @@ NUMBER = re.compile(r"(?<![\w\[])\d[\d,.:/-]*\b")
 YEAR = re.compile(r"(19|20)\d\d")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 WORD = re.compile(r"[^\W\d_]{3,}")
+CODE = re.compile(r"[A-Z]{5}")
+# What the router may be told. Places and categories are also everyday words. A customer only hears
+# about what they can see: the way a question is handled must not show who our customers are.
+FOR_STAFF = frozenset({"customer", "person", "supplier", "shipper", "product"})
+FOR_CUSTOMERS = frozenset({"shipper", "product"})
 # Text values that name nothing: dates, and the units and formats of date functions (sqlglot turns
 # 'YYYY-MM' into '%Y-%m').
 HARMLESS = re.compile(
@@ -45,7 +55,20 @@ class Names:
         options = "|".join(
             re.escape(n).replace(r"\ ", r"\s+") for n in sorted(self._kinds, key=len, reverse=True))
         self._known = re.compile(rf"(?<!\w)(?:{options})(?!\w)") if options else None
-        self._codes = {fold(n) for n in names.get("customer", []) if re.fullmatch(r"[A-Z]{5}", n)}
+        self._codes = {fold(n) for n in names.get("customer", []) if CODE.fullmatch(n)}
+
+    def find(self, text: str, kinds: frozenset[str]) -> dict[str, str]:
+        """The names of these kinds in the text, as written there, and what each one is."""
+        found: dict[str, str] = {}
+        for match in self._known.finditer(fold(text)) if self._known else ():
+            name = " ".join(match[0].split())
+            kind, written = self._kinds[name], text[match.start():match.end()]
+            # Some are also words: the code QUICK, the employee King.
+            is_word = (name in self._codes and not CODE.fullmatch(written)) or (
+                kind == "person" and not written[0].isupper())
+            if kind in kinds and not is_word:
+                found[" ".join(written.split())] = kind
+        return found
 
     def hide(self, text: str) -> str:
         """Replace known names, mail addresses and numbers."""

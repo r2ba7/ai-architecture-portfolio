@@ -5,10 +5,10 @@
 - router: Qwen's route per message; --compare-fallback asks the fallback LLM on OpenRouter
   the same questions (these example messages are sent to OpenRouter; costs well under a cent)
 
-Every miss is printed. The examples (evals/guard_input, guard_sql and router.jsonl) were written for this PoC and are not from the models'
+Every miss is printed. The examples (evals/guard_*.jsonl and router*.jsonl) were written for this PoC and are not from the models'
 training data; they are a small sanity check, not a benchmark.
 
-Needs the Guard Service, Qwen, the LLM Gateway and (for the fallback) OPENROUTER_API_KEY.
+Needs the Guard Service, Qwen, the LLM Gateway, the SQL Agent Service (names) and (for the fallback) OPENROUTER_API_KEY.
 
 Run:  uv run python scripts/test_guard_and_router.py [--compare-fallback]
 """
@@ -23,18 +23,20 @@ import httpx
 from evalset import EvalSet, load
 from progress import Progress
 
+from chat.clients import Services
 from chat.graph import llm_builder
+from chat.names import NameList
 from chat.prompts import ROUTE_PROMPT
 from chat.router import Router
 from models import settings
 from models.openrouter import provider as openrouter
-from prompt_tracking.client import save_test_run
+from prompt_tracking.client import DATABASE, save_test_run
 from sql_agent.llm import GatewayChat
 
 GUARD_URL = f"http://127.0.0.1:{settings.GUARD_PORT}"
 
 INPUT, SQL = load("guard_input"), load("guard_sql")
-ROUTES = load("router")
+ROUTES = [load(name) for name in ("router", "router_new", "router_names")]
 
 
 def check_guard(client: httpx.Client, name: str, path: str, key: str, examples: EvalSet) -> bool:
@@ -64,14 +66,14 @@ def check_guard(client: httpx.Client, name: str, path: str, key: str, examples: 
     return not misses
 
 
-async def check_router(name: str, router: Router) -> bool:
+async def check_router(name: str, router: Router, questions: EvalSet) -> bool:
     correct, total, times, misses, sure_misses, unsure = 0, 0, [], [], 0, 0
-    progress = Progress(f"router, {name}", len(ROUTES.rows))
+    progress = Progress(f"{questions.name}, {name}", len(questions.rows))
     for expected in ("documents", "orders", "other"):
-        for message in (r["question"] for r in ROUTES.where(place=expected)):
+        for message in (r["question"] for r in questions.where(place=expected)):
             progress.step(message, len(misses))
             t = time.perf_counter()
-            choice = await router.route(message)
+            choice = await router.route(message, "employee")
             times.append((time.perf_counter() - t) * 1000)
             total += 1
             unsure += not choice.sure
@@ -82,26 +84,29 @@ async def check_router(name: str, router: Router) -> bool:
                 p = "" if choice.probability is None else f" (p={choice.probability:.2f})"
                 misses.append(f"   {expected} -> {choice.place}{p}: {message}")
     progress.finish(len(misses))
-    print(f"\nrouter, {name}: {correct}/{total} correct, unsure {unsure}x, sure but wrong {sure_misses}x, "
+    print(f"\n{questions.name}, {name}: {correct}/{total} correct, unsure {unsure}x, sure but wrong {sure_misses}x, "
           f"median {statistics.median(times):.0f} ms")
     print("\n".join(misses) if misses else "   no misses")
-    save_test_run("router", name, [ROUTE_PROMPT], {
+    save_test_run(questions.name.replace("_", "-"), name, [ROUTE_PROMPT], {
         "right": correct, "total": total, "score": correct / total, "unsure": unsure,
         "sure_but_wrong": sure_misses, "median_s": statistics.median(times) / 1000}, misses=misses,
-        questions=[ROUTES])
+        questions=[questions], depends_on=[DATABASE])
     return not misses
 
 
 async def check_routers(compare_fallback: bool) -> list[bool]:
     async with httpx.AsyncClient(timeout=60) as http:
-        results = [await check_router(settings.QWEN_MODEL_NAME, Router(llm_builder(http)))]
+        names = NameList(Services(http))
+        await names.get()  # stop here if the SQL agent is off: without names the score is another one
+        results = [await check_router(settings.QWEN_MODEL_NAME, Router(llm_builder(http), names), q)
+                   for q in ROUTES]
         if compare_fallback:
             def fallback_llm(max_tokens: int, temperature: float) -> GatewayChat:
                 return GatewayChat(
                     base_url=settings.OPENROUTER_URL, api_key=settings.OPENROUTER_API_KEY,
                     model=openrouter.MODEL, temperature=temperature, max_tokens=max_tokens,
                     http_async_client=http, include_response_headers=True)
-            results.append(await check_router(openrouter.MODEL, Router(fallback_llm)))
+            results += [await check_router(openrouter.MODEL, Router(fallback_llm, names), q) for q in ROUTES]
     return results
 
 

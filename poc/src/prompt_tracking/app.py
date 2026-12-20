@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from . import data, server, settings
 from .catalog import PROMPTS
+from .setup import setup
 from .store import DataVersion, PromptStore, Registered
 
 log = logging.getLogger("prompt_tracking")
@@ -39,7 +40,7 @@ async def lifespan(app: FastAPI):
 
 
 def record_all(store: PromptStore) -> list[DataVersion]:
-    recorded = [store.record_data(d) for d in data.eval_files()]
+    recorded = [store.record_data(d) for d in [*data.eval_files(), *setup()]]
     for name, read in data.LIVE.items():
         try:
             recorded.append(store.record_data(read()))
@@ -71,6 +72,14 @@ class Questions(BaseModel):
     lines: list[str] = Field(min_length=1)
 
 
+class SetupPart(BaseModel):
+    """The models, or the settings of a service, as the test read them."""
+
+    name: str = Field(pattern=r"^(models-in-use|settings-[a-z-]{1,50})$")
+    source: str
+    lines: list[str] = Field(min_length=1)
+
+
 class DataOut(BaseModel):
     name: str
     version: int
@@ -87,6 +96,7 @@ class RunIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     prompts: list[PromptRef] = []
     questions: list[Questions] = Field(min_length=1)
+    setup: list[SetupPart] = Field(min_length=1)
     depends_on: list[str] = []  # names in data.LIVE: the answers come from the documents or the database
     metrics: dict[str, float] = Field(min_length=1)
     settings: dict[str, str | int | float | bool] = {}
@@ -109,6 +119,7 @@ def prompts(request: Request) -> list[PromptOut]:
 def save_run(request: Request, body: RunIn) -> RunOut:
     store: PromptStore = request.app.state.store
     used = [data.eval_data(q.name, q.lines) for q in body.questions]
+    used += [data.Data(s.name, s.source, s.lines) for s in body.setup]
     used += [read_live(name) for name in body.depends_on]
     try:
         return RunOut(url=store.save_run(

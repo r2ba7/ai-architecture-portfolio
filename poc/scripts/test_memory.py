@@ -40,7 +40,7 @@ from prompt_tracking.prompt import Prompt
 
 BACKEND_URL = "http://127.0.0.1:8000"
 CHAT_URL = f"http://127.0.0.1:{chat_settings.CHAT_PORT}"
-TESTER = User("WOLZA", "customer", "WOLZA")
+TESTER = User("test-wolza", "customer", "WOLZA")  # no real user has this name
 
 @dataclass
 class Case:
