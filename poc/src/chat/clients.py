@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 import httpx
 
+from monitoring.track import headers
 from sql_agent.schemas import AskOut, Example
 
 from . import settings
@@ -69,7 +70,7 @@ class Services:
                 "example": example.model_dump() if example else None}
         try:
             async with self.http.stream(
-                "POST", f"{settings.SQL_AGENT_URL}/ask/stream", json=body,
+                "POST", f"{settings.SQL_AGENT_URL}/ask/stream", json=body, headers=headers(),
                 timeout=settings.SQL_AGENT_TIMEOUT_S,
             ) as r:
                 r.raise_for_status()

@@ -3,7 +3,7 @@
 Each gateway is its own service with its own ordered provider list. A background task checks
 every provider's health every few seconds; a failed call to a local model also falls
 through to the next provider. The provider that answered is returned in the X-LLM-Provider
-header.
+header; X-LLM-Context-Exceeded says that the request was too long for the local model.
 """
 
 import asyncio
@@ -85,6 +85,7 @@ class Gateway:
         one is out there is no way back, so a provider can only be replaced before that.
         """
         errors: dict[str, str] = {}
+        too_long = False  # for the local model's context window
         for p in self.providers:
             if not p.healthy:
                 continue
@@ -100,13 +101,15 @@ class Gateway:
                         await p.complete(self.client, answer)
                     except (httpx.HTTPError, KeyError, ValueError) as e:
                         log.warning("The answer of %s is incomplete: %s", p.name, type(e).__name__)
-                return JSONResponse(answer, headers={"X-LLM-Provider": p.name})
+                return JSONResponse(answer, headers={
+                    "X-LLM-Provider": p.name, **({"X-LLM-Context-Exceeded": "1"} if too_long else {})})
             except (httpx.HTTPError, ValueError) as e:
                 # A tool call that was cut off at max_tokens is a 500 in llama.cpp.
                 rejected = isinstance(e, httpx.HTTPStatusError) and (
                     e.response.status_code == 400 or "Failed to parse tool call" in e.response.text)
                 detail = e.response.text[:200] if isinstance(e, httpx.HTTPStatusError) else str(e)
                 errors[p.name] = f"{type(e).__name__}: {detail}"
+                too_long = too_long or "exceed_context_size" in detail
                 # Without the detail: it can quote what the model wrote.
                 code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""
                 log.warning("Provider %s failed: %s%s", p.name, type(e).__name__, code)

@@ -22,6 +22,9 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from prometheus_client import REGISTRY
 
+from chat import stages
+from chat.state import Part
+from monitoring import track
 from ops_assistant import background, background_calls, conversations, flow, logs, memory, similar
 from ops_assistant.auth import User, create_token
 from ops_assistant.config import settings
@@ -32,6 +35,7 @@ from ops_assistant.main import app
 from ops_assistant.metrics import measure_computer
 from ops_assistant.routes import chat
 from ops_assistant.versions import behind_answer, data_versions, prompt_versions
+from sql_agent.schemas import PartReport, QueryReport
 
 # No real user has these names, so real conversations and summaries stay out of it.
 ALFKI = User("test-alfki", "customer", "ALFKI")
@@ -293,8 +297,8 @@ async def test_database(cid: str) -> None:
         "SELECT schemaname || '.' || tablename, has_any_column_privilege("
         "'ops_sql_agent', schemaname || '.' || tablename, 'SELECT, INSERT, UPDATE') "
         "FROM pg_tables WHERE schemaname IN ('memory', 'logs')")
-    check("the SQL agent's role has no access to the 8 tables",
-          len(tables) == 8 and not any(access for _, access in tables))
+    check("the SQL agent's role has no access to the 7 tables",
+          len(tables) == 7 and not any(access for _, access in tables))
 
 
 async def test_ratings(a: httpx.AsyncClient, cid: str) -> None:
@@ -395,26 +399,94 @@ async def broken_summary(*args: object) -> None:
     raise httpx.ConnectError("no LLM (expected in this test)")
 
 
-def test_flow() -> None:
-    print("log line of a message")
+def test_track() -> None:
+    print("track of a message")
     lines: list[str] = []
     handler = logging.Handler()
     handler.emit = lambda record: lines.append(record.getMessage())
-    flow.log.addHandler(handler)
-    metadata = {"outcome": "answered", "duration_ms": 900, "totals": logs.totals(TRACE["steps"]),
-                "parts": [{**PARTS[0], "shortcut": "used"}]}
-    steps = [*TRACE["steps"], TRACE["steps"][-1]]
-    flow.write(uuid4(), 2, "customer", metadata, steps)
-    flow.log.removeHandler(handler)
-    line = json.loads(lines[0])
-    check("it has the path, and repeated steps are counted",
-          line["path"] == "prompt_injection > question > write_answer > sql_agent > sql_query x2")
-    check("whether a similar question was used", line["parts"] == [
-        {"place": "orders", "sure": 0.9, "similar_question": "used"}])
-    check("how full the context window was", line["context_tokens"] == 1200 and line["context_percent"] == 15)
-    check("which steps failed, and that another model helped out",
-          line["failed_steps"] == ["sql_query", "sql_query"] and line["fallback_model"])
-    check("but no text of the user", SECRET not in lines[0])
+    track.log.addHandler(handler)
+
+    def last() -> dict:
+        return json.loads(lines[-1])
+
+    def answered(steps: list[dict], outcome: str = "answered", problem: str | None = None) -> dict:
+        flow.answered(uuid4(), "customer", {
+            "outcome": outcome, "duration_ms": 900, "totals": logs.totals(steps)}, steps, problem)
+        return last()
+
+    def call(**llm: object) -> list[dict]:
+        step = next(s for s in TRACE["steps"] if s["llm"])
+        return [{**step, "error": None, "llm": {**step["llm"], "provider": "qwen", **llm}}]
+
+    def part(place: str, **answer: object) -> tuple[str, str]:
+        with track.stage("x") as line:
+            stages.describe(line, Part(question=SECRET, heading=SECRET, place=place), answer)
+        return last()["level"], last()["text"]
+
+    def report(status: str = "answered", verdict: str = "approved", error: str | None = None) -> PartReport:
+        return PartReport(question=SECRET, tables=[], status=status, answer=SECRET, answered_by="agent",
+                          verdict=verdict, queries=[QueryReport(purpose=SECRET, sql=SECRET, error=error)])
+
+    try:
+        track.follow({})
+        track.track("x", "INFO", "x")
+        check("nothing is written outside a message", not lines)
+
+        message_id = track.new_message()
+        flow.received("customer", SECRET, None)
+        check("all lines of a message have its ID, also in the next service",
+              last()["message_id"] == message_id == track.headers()[track.HEADER])
+
+        line = answered([*TRACE["steps"], TRACE["steps"][-1]])
+        check("it has the path, and repeated steps are counted",
+              line["path"] == "prompt_injection > question > write_answer > sql_agent > sql_query x2")
+        check("how full the context window was", line["context_tokens"] == 1200 and line["context_percent"] == 15)
+        check("which steps failed", line["failed_steps"] == ["sql_query", "sql_query"])
+        check("the backup model is yellow", line["fallback_model"] and line["level"] == "WARNING")
+        check("a normal answer is blue", answered(call(input_tokens=1000, output_tokens=10))["level"] == "INFO")
+        check("a context window over 75% is yellow",
+              answered(call(input_tokens=6500, output_tokens=10))["level"] == "WARNING")
+        check("a full one is red", answered(call(input_tokens=8190, output_tokens=2))["level"] == "ERROR")
+        check("so is a request that was too long for Qwen",
+              answered(call(provider="openrouter", context_exceeded=True))["level"] == "ERROR")
+        check("a failed answer is red", answered([], "failed", "Guard Service is unavailable")["level"] == "ERROR")
+        flow.not_saved(uuid4(), RuntimeError(SECRET))
+        check("an answer that could not be saved is red", last()["level"] == "ERROR")
+
+        levels = {
+            "documents: found": part("documents", outcome="answered", sources=[1]),
+            "documents: searched again": part("documents", outcome="answered", sources=[1], rewritten=True),
+            "documents: nothing": part("documents", outcome="not_found"),
+            "database: answered": part("orders", outcome="answered", database=[report()]),
+            "database: corrected": part("orders", outcome="answered", database=[report(error="x")]),
+            "database: not confirmed": part("orders", outcome="answered", database=[report(verdict="no_verdict")]),
+            "database: partly": part("orders", outcome="answered", database=[report(), report("failed")]),
+            "database: refused": part("orders", outcome="refused", database=[report("refused")]),
+            "database: failed": part("orders", outcome="failed", database=[report("failed")]),
+            "memory: answered": part("memory", outcome="answered"),
+            "memory: not in it": part("memory", outcome="not_found"),
+        }
+        blue = {name for name, (level, _) in levels.items() if level == "INFO"}
+        red = {name for name, (level, _) in levels.items() if level == "ERROR"}
+        check("a part is blue if it worked, red if it broke, else yellow",
+              blue == {"documents: found", "database: answered", "memory: answered"}
+              and red == {"database: failed"})
+        before = len(lines)
+        part("documents", outcome="answered", sources=[1], shortcut="fell_back")
+        check("a similar question that didn't help is yellow",
+              json.loads(lines[before])["stage"] == "similar question"
+              and json.loads(lines[before])["level"] == "WARNING")
+
+        try:
+            with track.stage("broken"):
+                raise RuntimeError(SECRET)
+        except RuntimeError:
+            pass
+        check("a stage that breaks is red", last()["stage"] == "broken" and last()["level"] == "ERROR")
+        check("but no text of the user, the answer or an error", not any(SECRET in x for x in lines))
+    finally:
+        track.log.removeHandler(handler)
+        track.follow({})
 
 
 def metric(name: str, **labels: str) -> float:
@@ -500,11 +572,11 @@ async def test_failures(a: httpx.AsyncClient, employee: httpx.AsyncClient, cid: 
         raise psycopg.OperationalError("database down (expected in this test)")
 
     real, conversations.save_turn = conversations.save_turn, broken
-    chat.log.disabled = True
+    track.log.disabled = True
     try:
         new, old = await send(a, "one"), await send(a, "one", cid)
     finally:
-        conversations.save_turn, chat.log.disabled = real, False
+        conversations.save_turn, track.log.disabled = real, False
     check("the user still gets the answer when saving fails",
           new["reply"] == old["reply"] == "answer to one")
     check("an unsaved new conversation returns no ID, an existing one keeps its ID",
@@ -551,7 +623,7 @@ async def main() -> bool:
             await test_metrics(a, answered_before)
             await test_background_calls()
             test_langfuse()
-            test_flow()
+            test_track()
     finally:
         await background.stop()
         clean_up()

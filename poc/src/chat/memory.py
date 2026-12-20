@@ -21,6 +21,8 @@ from typing import Literal, Self
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
+from monitoring.track import stage
+
 from . import prompts
 from .llm_step import LLMStep
 from .prompts import MEMORY_TEXTS, NOT_IN_MEMORY_REPLY, TURN_TEXTS
@@ -157,10 +159,17 @@ class Remembering:
 
     async def understand(self, message: str, memory: Memory) -> list[Topic]:
         """The message as complete questions, one per topic. If that fails, the message itself."""
-        understood = await self._understand(
-            {"previous": memory.previous, "earlier": memory.earlier, "turns": len(memory.turns)},
-            memory=memory.as_text(), message=message)
-        topics = [t for t in understood.topics if t.question.strip()] if understood else []
+        with stage("rewrite and split", earlier_turns=len(memory.turns)) as line:
+            understood = await self._understand(
+                {"previous": memory.previous, "earlier": memory.earlier, "turns": len(memory.turns)},
+                memory=memory.as_text(), message=message)
+            topics = [t for t in understood.topics if t.question.strip()] if understood else []
+            if not topics:
+                line.set("ERROR", "gave no result, so the message is used as it is")
+            elif len(topics) == 1:
+                line.set("INFO", f"not split, about {topics[0].source}")
+            else:
+                line.set("INFO", f"split into {len(topics)}: " + ", ".join(t.source for t in topics))
         return topics or [Topic(source="sales records", question=message, heading="")]
 
     async def answer(self, question: str, memory: Memory) -> tuple[str, bool]:

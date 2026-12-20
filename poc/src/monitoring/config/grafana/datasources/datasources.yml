@@ -10,6 +10,12 @@ datasources:
     uid: loki
     type: loki
     url: http://127.0.0.1:3100
+    jsonData:
+      derivedFields: # in the details of a log line: a link to the whole track of its message
+        - name: Track of this message
+          matcherRegex: '"message_id": "([0-9a-f]+)"'
+          url: /d/assistant/operations-assistant?var-message=$${__value.raw}
+          urlDisplayLabel: Show only this message
   # Only sees the views in the schema `reporting`: numbers, no texts.
   - name: PostgreSQL
     uid: postgres

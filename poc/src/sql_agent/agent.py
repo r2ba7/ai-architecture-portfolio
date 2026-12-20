@@ -22,6 +22,8 @@ from dataclasses import replace
 import httpx
 from langchain_core.callbacks import BaseCallbackHandler
 
+from monitoring.track import stage
+
 from . import planner, settings
 from .database import Database, Identity
 from .graph import RECURSION_LIMIT, REFUSALS, RunContext, build_graph
@@ -107,13 +109,24 @@ class SqlAgent:
             parts, reports, shortcut = [], [], None
             allowed = topics_of(request.question)
             if request.role == CUSTOMER_ROLE:
-                allowed = []
-                for topic in topics_of(request.question):
-                    if await planner.about_others(replace(run, question=topic), config):
-                        parts.append(Part(topic="", question=topic, tables=[]))
-                        reports.append(refuse_other_customers(topic))
+                allowed, unclear = [], 0
+                with stage("customer check") as line:
+                    for topic in topics_of(request.question):
+                        others = await planner.about_others(replace(run, question=topic), config)
+                        unclear += others is None
+                        if others:
+                            parts.append(Part(topic="", question=topic, tables=[]))
+                            reports.append(refuse_other_customers(topic))
+                        else:
+                            allowed.append(topic)
+                    if unclear:
+                        line.set("ERROR", "gave no result; the SQL agent decides, and the database "
+                                 "still shows only the customer's own rows")
+                    elif parts:
+                        line.set("WARNING", f"refused {len(parts)} of {len(parts) + len(allowed)}: "
+                                 "about other customers")
                     else:
-                        allowed.append(topic)
+                        line.set("INFO", "only about the customer's own data")
             if not allowed:
                 pass  # everything was refused
             elif request.example:

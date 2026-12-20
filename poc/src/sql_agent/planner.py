@@ -55,19 +55,19 @@ async def plan(run: RunContext, config: RunnableConfig) -> list[Part]:
     return [Part(topic="", question=run.question, tables=[])]
 
 
-async def about_others(run: RunContext, config: RunnableConfig) -> bool:
+async def about_others(run: RunContext, config: RunnableConfig) -> bool | None:
     """The database hides other customers' rows, so "the best customer" would always be the one
     asking. Such a question must be refused instead. A call of its own, because as one more field of
-    the plan it was right less often (scripts/test_scope.py). If the LLM can't say it, the agent
-    decides."""
+    the plan it was right less often (scripts/test_scope.py). None: the LLM can't say
+    it, so the agent decides."""
     run.on_stage("explore")
     if not settings.SCOPE_BY_DECISION_MODEL:
-        return await scope_by_llm(run, config) is True
+        return await scope_by_llm(run, config)
     choice, probability = await scope_by_decision_model(run) or (None, 0.0)
     if probability < settings.SCOPE_MIN_PROBABILITY:
         by_llm = await scope_by_llm(run, config)
         choice = choice if by_llm is None else by_llm
-    return choice is True
+    return choice
 
 
 async def scope_by_decision_model(run: RunContext) -> tuple[bool, float] | None:

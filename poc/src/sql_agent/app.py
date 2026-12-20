@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from psycopg_pool import PoolTimeout
 
 from monitoring.metrics import measure
+from monitoring.track import follow
 
 from . import settings
 from .agent import SqlAgent
@@ -82,6 +83,7 @@ async def ask_stream(request: Request, body: AskIn) -> StreamingResponse:
     await _require_healthy(agent)
 
     async def events() -> AsyncIterator[str]:
+        follow(request.headers)
         stages: asyncio.Queue[Stage | None] = asyncio.Queue()
         task = asyncio.create_task(
             agent.ask(body.question, body.role, body.customer_id, example=body.example,

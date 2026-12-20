@@ -71,6 +71,7 @@ class LLMCallMetrics(BaseModel):
     tokens_per_second: float | None = None
     finish_reason: str | None = None
     ttft_ms: int | None = None  # time to first token, without waiting for a free slot
+    context_exceeded: bool = False  # too long for Qwen, so another provider answered
     started_at: float = 0  # Unix time
     output: str = ""  # text and tool calls
     reasoning: str = ""

@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from qdrant_client import AsyncQdrantClient, models
 from sqlglot import exp
 
+from monitoring.track import stage
 from sql_agent import settings as sql_agent_settings
 from sql_agent.schemas import Example, ExampleQuery, PartReport
 
@@ -138,16 +139,19 @@ class SimilarQuestions:
 
     async def find(self, question: str, role: str) -> Match | None:
         """The most similar question this user can be helped by. Never raises: it only saves work."""
-        with trace().step("search", "similar_question", question=question) as step:
+        with (stage("similar question") as line,
+              trace().step("search", "similar_question", question=question) as step):
             try:
                 match = await self._find(question, role)
             except Exception as e:
                 log.warning("Similar questions could not be searched: %r", e)
                 step.error = type(e).__name__
+                line.set("ERROR", f"could not be searched: {step.error}")
                 return None
             step.output = {"matched": match is not None}
             if match:
                 step.output |= {"place": match.place, "similarity": match.score}
+            line.set("INFO", f"found one, {match.score:.0%} alike" if match else "none found")
             return match
 
     async def _find(self, question: str, role: str) -> Match | None:

@@ -39,7 +39,9 @@ class GatewayChat(ChatOpenAI):
         reasoning = raw["choices"][0]["message"].get("reasoning_content")
         if reasoning:
             message.additional_kwargs["reasoning_content"] = reasoning
-        message.additional_kwargs["gateway"] = read_usage(raw, headers.get("x-llm-provider", "unknown"))
+        message.additional_kwargs["gateway"] = {
+            **read_usage(raw, headers.get("x-llm-provider", "unknown")),
+            "context_exceeded": "x-llm-context-exceeded" in headers}
         return result
 
     def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:

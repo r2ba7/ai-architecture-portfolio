@@ -451,14 +451,32 @@ Every answer is also stored with the versions of the documents, database, models
 | Program | What it holds | Port |
 |---|---|---|
 | **Prometheus** | numbers over time: which services are up, requests, response times, tokens, cost, guard decisions, how full the context window gets, GPU, RAM and CPU | 9090 |
-| **Loki**, filled by **Alloy** | what the services print, and one line per message with its path | 3100, 12345 |
+| **Loki**, filled by **Alloy** | what the services print, and the track of every message: one line per stage | 3100, 12345 |
 | **Grafana** | the dashboard and the alerts, over Prometheus, Loki and PostgreSQL | 3000 |
 
 They are in `src/monitoring/`, with their settings in `config/`. The assistant works without them. Sign in to http://localhost:3000 as `admin`, with `GRAFANA_ADMIN_PASSWORD` from `.env`.
 
 - **What goes where:** what belongs to one message is in PostgreSQL; what belongs to a service or the computer is in Prometheus; what a service prints is in Loki. Test scores and versions are in MLflow, and the steps of one message can be viewed in Langfuse.
-- **Path of a message:** the Backend writes one line per message: its place, whether a similar earlier question led to the answer or the normal way was needed, every step, tokens, how full the context window was, and which steps failed.
-- **No texts:** Grafana's database login sees only views with numbers (`scripts/setup_monitoring_db.py`), and the services don't log messages or answers. The line of a message has its conversation ID and turn, under which the texts are in PostgreSQL. The one exception is an unexpected crash, whose error text may quote a value.
+- **Track of a message:** each stage writes one line as soon as it ends (`src/monitoring/track.py`), so a message can be followed while it is being answered. All its lines share an ID of 8 characters; typed into *Message* at the top of the dashboard, it shows only that message.
+
+| Stage | Blue: went well | Yellow | Red |
+|---|---|---|---|
+| message received | role and length | | |
+| security guard | passed | blocked, or a score of at least half the limit | guard down |
+| rewrite and split | number of parts | | no result |
+| router | the place, and how sure | unsure | model down |
+| similar question | found or not; led to the answer | did not lead to an answer, so the normal way was taken | search failed |
+| path | from the memory, starting from a similar question, or the normal way | | |
+| customer check | only the customer's own data | refused: about other customers | no result |
+| documents | answered from N sources | only after searching again, or nothing found | service down |
+| database | answered with N queries | a query was corrected, not confirmed, refused, or not in the data | no answer, or service down |
+| memory | answered | not in the memory, so the router tries another place | service down |
+| answer | time, tokens, how full the context window was | backup model, context window over 75%, or the user left | failed, or context window exceeded |
+| saved | conversation and turn | | not saved |
+
+Grey lines say what is being done right now.
+
+- **No texts:** Grafana's database login sees only views with numbers (`scripts/setup_monitoring_db.py`), and the services don't log messages or answers. The last line of a track has the conversation ID and turn, under which the texts are in PostgreSQL. The one exception is an unexpected crash, whose error text may quote a value.
 - **Alerts** are only shown inside Grafana:
 
 | Alert | When |

@@ -26,6 +26,7 @@ from ingestion.storage import LocalStorage
 from ingestion.tokens import count_tokens
 from sql_agent.schemas import PartReport
 from monitoring.metrics import measure
+from monitoring.track import follow
 
 from . import settings
 from .clients import ServiceError, Services
@@ -189,6 +190,7 @@ async def chat_stream(request: Request, body: ChatIn) -> StreamingResponse:
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()  # None = the end
 
     async def work() -> None:
+        follow(request.headers)
         trace = start_trace()
         listen(queue.put_nowait)
 

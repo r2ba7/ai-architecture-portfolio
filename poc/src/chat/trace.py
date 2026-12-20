@@ -45,6 +45,7 @@ class LLMUse(BaseModel):
     output_tokens: int  # reasoning included
     reasoning_tokens: int | None = None
     ttft_ms: int | None = None  # time to first token, without waiting for a free slot
+    context_exceeded: bool = False  # too long for Qwen, so another provider answered
 
 
 class PassageLog(BaseModel):

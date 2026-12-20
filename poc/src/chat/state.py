@@ -7,6 +7,7 @@ from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
+from monitoring.track import track
 from sql_agent.schemas import PartReport
 
 from .memory import Memory, Topic
@@ -106,8 +107,15 @@ def working_on(part: int, parts: int) -> Iterator[None]:
         _position.reset(token)
 
 
+def position() -> dict[str, int]:
+    """Which part of the question is being answered, for a log line."""
+    part, parts = _position.get()
+    return {"part": part, "parts": parts}
+
+
 def show(stage: str) -> None:
     """Tell the user what is happening, if anyone listens."""
+    track("working on", "DEBUG", stage.replace("_", " "), **position())
     if listener := _listener.get():
         part, parts = _position.get()
         listener({"type": "progress", "stage": stage, "part": part, "parts": parts})

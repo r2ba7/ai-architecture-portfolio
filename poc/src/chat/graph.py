@@ -32,6 +32,8 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from models.settings import GUARD_THRESHOLD
+from monitoring.track import stage, track
 from sql_agent import settings as sql_agent_settings
 from sql_agent.llm import GatewayChat
 
@@ -45,7 +47,8 @@ from .prompts import BLOCKED_REPLY, SMALL_TALK_REPLY
 from .retrieval import Retriever, Source
 from .router import Router
 from .similar import SimilarQuestions
-from .state import ChatState, Outcome, Part, PartState, show, working_on
+from .stages import NAMES, describe, show_path
+from .state import ChatState, Outcome, Part, PartState, position, show, working_on
 from .trace import trace
 
 log = logging.getLogger("chat")
@@ -215,9 +218,16 @@ def build_graph(
 
     async def guard(state: ChatState) -> dict[str, Any]:
         show("understand")
-        with trace().step("guard", "prompt_injection") as step:
+        with stage("security guard") as line, trace().step("guard", "prompt_injection") as step:
             safe, score = await services.is_safe(state["message"])
             step.output = {"safe": safe, "score": score}
+            risk = f"{score:.0%} likely an attack"
+            if not safe:
+                line.set("WARNING", f"blocked: {risk}", score=score)
+            elif score >= GUARD_THRESHOLD / 2:
+                line.set("WARNING", f"passed, but close to the limit: {risk}", score=score)
+            else:
+                line.set("INFO", f"passed: {risk}", score=score)
         update: dict[str, Any] = {"guard_score": score}
         return update if safe else {**update, "reply": BLOCKED_REPLY, "outcome": "blocked"}
 
@@ -240,6 +250,7 @@ def build_graph(
             router.route(question, state["role"]), similar.find(question, state["role"]))
         if match and choice.sure and match.place != choice.place:
             match = None  # similar words, but about something else
+            track("similar question", "INFO", "not used: the router chose another place")
         return Part(question=question, heading=heading, place=match.place if match else choice.place,
                     match=match, probability=choice.probability, provider=choice.provider), choice.sure
 
@@ -252,10 +263,14 @@ def build_graph(
 
     async def answer_part(state: ChatState, part: Part) -> tuple[Part, PartState]:
         async def run(part: Part) -> PartState:
-            return await part_graph.ainvoke({
-                "message": part.question, "place": part.place, "role": state["role"],
-                "customer_id": state.get("customer_id"), "memory": state["memory"],
-                "match": part.match})
+            show_path(part)
+            with stage(NAMES[part.place], **position()) as line:
+                answer = await part_graph.ainvoke({
+                    "message": part.question, "place": part.place, "role": state["role"],
+                    "customer_id": state.get("customer_id"), "memory": state["memory"],
+                    "match": part.match})
+                describe(line, part, answer)
+            return answer
 
         answer = await run(part)
         if part.place == "memory" and answer["outcome"] == "not_found":

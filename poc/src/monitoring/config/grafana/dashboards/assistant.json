@@ -16,6 +16,16 @@
   "templating": {
     "list": [
       {
+        "name": "message",
+        "label": "Message",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      },
+      {
         "name": "service",
         "label": "Logs of",
         "type": "query",
@@ -1403,6 +1413,18 @@
                 "value": "ms"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Step"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 220
+              }
+            ]
           }
         ]
       }
@@ -1498,7 +1520,7 @@
     {
       "id": 22,
       "type": "row",
-      "title": "Path of each message, and security",
+      "title": "Track of each message, and security",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -1511,8 +1533,8 @@
     {
       "id": 23,
       "type": "logs",
-      "title": "Path of each message",
-      "description": "Open a line for all details, such as whether a similar earlier question was used. The texts are in PostgreSQL, under the same conversation_id and turn.",
+      "title": "Track of each message",
+      "description": "Blue: went well. Grey: what is being done now. Yellow: worked, but not at the first try, or stopped on purpose. Red: something is broken. Type the 8 characters at the start of a line into 'Message' at the top to see only that message. The texts are in PostgreSQL, under the conversation and turn of the last line.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -1520,7 +1542,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service=\"backend\"} |= `\"event\": \"answer\"` | json | line_format `{{.role}} | {{.outcome}} | {{.seconds}} s | context {{.context_percent}}% | {{.path}}`",
+          "expr": "{service=~\"backend|chat|sql-agent\"} |= `\"event\": \"stage\"` |= `\"message_id\": \"$message` | json | line_format `{{.message_id}} | {{if .parts}}{{if ne .parts \"1\"}}part {{.part}} of {{.parts}} | {{end}}{{end}}{{.stage}}: {{.text}}`",
           "datasource": {
             "type": "loki",
             "uid": "loki"
@@ -1531,13 +1553,13 @@
         "x": 0,
         "y": 47,
         "w": 24,
-        "h": 9
+        "h": 14
       },
       "options": {
         "showTime": true,
         "enableLogDetails": true,
         "wrapLogMessage": true,
-        "sortOrder": "Descending",
+        "sortOrder": "Ascending",
         "dedupStrategy": "none"
       },
       "fieldConfig": {
@@ -1570,7 +1592,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 61,
         "w": 8,
         "h": 8
       },
@@ -1649,7 +1671,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 56,
+        "y": 61,
         "w": 8,
         "h": 8
       },
@@ -1734,7 +1756,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 56,
+        "y": 61,
         "w": 8,
         "h": 8
       },
@@ -1790,7 +1812,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 69,
         "w": 24,
         "h": 1
       },
@@ -1818,7 +1840,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 65,
+        "y": 70,
         "w": 8,
         "h": 8
       },
@@ -1874,7 +1896,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 65,
+        "y": 70,
         "w": 8,
         "h": 8
       },
@@ -1937,7 +1959,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 65,
+        "y": 70,
         "w": 8,
         "h": 8
       },
@@ -2006,7 +2028,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 73,
+        "y": 78,
         "w": 24,
         "h": 1
       },
@@ -2034,7 +2056,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 74,
+        "y": 79,
         "w": 8,
         "h": 8
       },
@@ -2112,7 +2134,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service=~\"$service\", level=~\"error|warning\"}",
+          "expr": "{service=~\"$service\", level=~\"error|warning\"} != `\"event\": \"stage\"`",
           "datasource": {
             "type": "loki",
             "uid": "loki"
@@ -2121,7 +2143,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 74,
+        "y": 79,
         "w": 16,
         "h": 8
       },
@@ -2152,7 +2174,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service=~\"$service\"}",
+          "expr": "{service=~\"$service\"} != `\"event\": \"stage\"`",
           "datasource": {
             "type": "loki",
             "uid": "loki"
@@ -2161,7 +2183,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 82,
+        "y": 87,
         "w": 24,
         "h": 12
       },

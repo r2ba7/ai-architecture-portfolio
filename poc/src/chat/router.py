@@ -15,6 +15,7 @@ from typing import Any, Literal
 import openai
 from langchain_core.messages import AIMessage
 
+from monitoring.track import stage
 from sql_agent.llm import GatewayChat
 
 from . import settings
@@ -28,6 +29,7 @@ log = logging.getLogger("chat")
 
 Route = Literal["documents", "orders", "other"]
 LETTERS: dict[str, Route] = {"A": "documents", "B": "orders", "C": "other"}  # as in ROUTE_PROMPT
+PLACES: dict[Route, str] = {"documents": "documents", "orders": "database", "other": "nothing to look up"}
 
 
 @dataclass(frozen=True)
@@ -48,7 +50,7 @@ class Router:
             logprobs=True, top_logprobs=20)
 
     async def route(self, question: str, role: str) -> Choice:
-        with trace().step("route", "router", question=question) as step:
+        with stage("router") as line, trace().step("route", "router", question=question) as step:
             names = await self._find_names(question, role)
             try:
                 message = await self._chain.ainvoke({"message": question, "names": name_lines(names)})
@@ -58,7 +60,11 @@ class Router:
             letter, probability = read_letter(message)
             step.output = {"route": LETTERS[letter], "probability": probability, "provider": use.provider,
                            "names": names}
-        return Choice(LETTERS[letter], probability, use.provider)
+            choice = Choice(LETTERS[letter], probability, use.provider)
+            sure = "" if probability is None else f" ({probability:.0%} sure)"
+            line.set("INFO" if choice.sure else "WARNING",
+                     f"{PLACES[choice.place]}{sure}", names_found=len(names))
+        return choice
 
 
     async def _find_names(self, question: str, role: str) -> dict[str, str]:
