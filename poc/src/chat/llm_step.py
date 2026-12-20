@@ -51,7 +51,7 @@ class LLMStep:
             if use.provider == "qwen":  # another model has other tokens
                 use.memory_tokens = memory_tokens
             if result["parsed"] is None:
-                log.warning("%s gave no valid result: %r", self.name, result["parsing_error"])
+                log.warning("%s gave no valid result: %s", self.name, type(result["parsing_error"]).__name__)
                 step.error = "no valid result"
                 step.output = {"text": result["raw"].text}
             else:

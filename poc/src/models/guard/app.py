@@ -14,12 +14,19 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
+from prometheus_client import Counter
 from pydantic import BaseModel, Field
+
+from monitoring.metrics import measure
 
 from .. import settings
 from .classifiers import Classifier, load_input_guard, load_sql_guard
 
 state: dict[str, Classifier] = {}
+VERDICTS = Counter("guard_verdicts", "What the guards decided", ["guard", "verdict"])
+for _guard in ("input", "sql"):
+    for _verdict in ("safe", "unsafe"):  # from 0, or Prometheus misses the first one
+        VERDICTS.labels(_guard, _verdict)
 
 
 @asynccontextmanager
@@ -31,6 +38,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Guard Service", lifespan=lifespan)
+measure(app)
 
 
 class InputRequest(BaseModel):
@@ -65,6 +73,7 @@ async def unsafe_score(guard: str, text: str) -> float:
 async def check_input(body: InputRequest) -> InputVerdict:
     score = await unsafe_score("input", body.text)
     safe = score < settings.GUARD_THRESHOLD
+    VERDICTS.labels("input", "safe" if safe else "unsafe").inc()
     return InputVerdict(safe=safe, label="benign" if safe else "injection", score=score,
                         model=settings.PIGUARD_MODEL_ID)
 
@@ -73,6 +82,7 @@ async def check_input(body: InputRequest) -> InputVerdict:
 async def check_sql(body: SqlRequest) -> SqlVerdict:
     score = await unsafe_score("sql", body.sql)
     safe = score < settings.GUARD_THRESHOLD
+    VERDICTS.labels("sql", "safe" if safe else "unsafe").inc()
     return SqlVerdict(safe=safe, label="SAFE" if safe else "MALICIOUS", score=score,
                       model=settings.SQL_GUARD_MODEL_ID)
 

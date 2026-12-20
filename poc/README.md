@@ -264,6 +264,14 @@ Qwen reads a short overview of what the documents and the sales database contain
 
 Each model has the better of two texts, a short one and the full overview; opendecider-small was only tested with the short one. The questions were written for this project, so expect a little less on real ones.
 
+**Names:** a model can't know our customers and products, so code looks up the names in the question (customers, contact persons, suppliers, shippers, products) and tells the router what they are. For a customer only products and shippers are looked up, so that the answer can't show who our other customers are.
+
+| Questions | Without names | With names: used |
+|---|---|---|
+| The 254 in `evals/router.jsonl` | 249 | **250** |
+| 110 new ones, `router_new.jsonl` | 99 | **102** |
+| 100 with names, `router_names.jsonl` | 87 | **96** |
+
 **Decision:** Qwen is the router for now: the most right answers, and no extra model. Its weak point is that it shares one GPU with all other Qwen calls, so under load a question waits for its route. A router should be fast, so the plan is a small model trained on our own questions (see "To improve later" in 4.10).
 
 #### Questions like an earlier one
@@ -327,10 +335,10 @@ The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from t
 - **Who sees what:** staff see every customer's data in 13 tables; a customer sees only their own rows in 6 tables. The identity comes from the login token, never from the message.
 - **Read-only, in four layers:** a parsed allowlist (one SELECT, known tables, columns and functions), the SQL guard model, a database role that can only read, and row-level security with an identity the role can't change.
 - **No invented numbers:** numbers and dates in an answer must come from a query result.
-- **Silent mistakes are caught in code:** counts and sums inflated by a join, revenue without the discount, date limits that cut off the last day, filters nobody asked for, and misspelled names.
+- **Silent mistakes are caught in code:** counts and sums inflated by a join, revenue without the discount, date limits that cut off the last day, filters and periods nobody asked for, misspelled names, and a number where a name belongs ("shipper 1").
 - **Staff see all the work** as an expandable hint: every query with its result or error, and the validator's verdict. Customers don't.
 - **Column descriptions:** every column has a description and an example value in the database, and the agent gets them with the schema. Values for private columns are made up.
-- **Long lists:** "show all my orders" gives the total and the newest 10.
+- **Long lists:** "show all my orders" gives the total and the newest 10. Any other result of more than 20 rows is answered with the number of rows and the first 10.
 - One question runs at a time, because Qwen's context is shared.
 
 `scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (384 checks), and 66 real questions with `live`. `scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
@@ -357,14 +365,13 @@ The Backend saves every finished turn, including refused, blocked and failed one
 | Table | One row per | Holds |
 |---|---|---|
 | `memory.conversations` | conversation | owner, times, rating, summary of its older turns |
-| `memory.conversation_history` | turn | question, answer, thumbs, totals (time, tokens, cost), peak GPU and memory use, versions |
+| `memory.conversation_history` | turn | question, answer, thumbs, totals (time, tokens, cost), versions of the documents, database, models and settings |
 | `memory.user_summaries` | user | summary of the previous conversations |
 | `logs.steps` | step of a turn | guard, route, search, LLM call, check, SQL part or SQL query: input, output, time, tokens, cost |
 | `logs.retrieved_passages` | passage found | rank at each search stage, became a source or not, cited or not |
 | `logs.judgements` | judged turn | rationale, pass or fail, cause |
-| `logs.system_metrics` | 30 seconds | GPU, GPU memory, CPU and RAM use |
 
-- **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, neutral, bad) after 3 questions. Both can be changed.
+- **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, neutral, bad, or skip) when the user ends it with "New conversation" or "Log out".
 - **End of a conversation:** when the user starts a new one, logs out or closes the page. It stays stored, but can't be reopened.
 - **Memory:** with every message, the model gets a summary of the previous conversations, a summary of this one's older turns, and the latest 5 turns word for word. At turn 15 that is a summary of turns 1 to 9, and turns 10 to 14.
 - **Summaries** are lists of short notes: facts about the user, and questions with their results. The LLM labels what is in the new turns; code keeps what matters, so an old note can't get lost by being rewritten. A new fact replaces the one it contradicts. They are written in the background, or before the next answer if one isn't ready yet, so no turn is missing.
@@ -372,19 +379,26 @@ The Backend saves every finished turn, including refused, blocked and failed one
 - **Access:** row-level security limits `memory` to the signed-in user; someone else's conversation looks like one that doesn't exist. The Backend can only add to `logs`, never read it.
 - **Rebuilding a prompt:** full prompts are not stored. Each turn keeps the prompt version (a hash) and the commit, and each step its input.
 
-**Langfuse** (cloud) gets one trace per turn with every step: times, time to first token, input, output, cached (KV cache) and reasoning tokens, estimated cost, context window used, peak GPU and memory use, and the thumbs. It gets numbers and random IDs only; no question, answer, passage, SQL or username leaves the computer. It needs `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in `.env`; without them nothing is sent.
+**Langfuse** (cloud) gets one trace per turn with every step: times, time to first token, input, output, cached (KV cache) and reasoning tokens, estimated cost, context window used, versions, and the thumbs. It gets numbers and random IDs only; no question, answer, passage, SQL or username leaves the computer. It needs `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in `.env`; without them nothing is sent.
 
 How to read the numbers:
 - Cost is an estimate, as if Qwen were hosted: OpenRouter's price for Qwen3.5-9B, because it doesn't offer the 4B model we run.
 - Time to first token is per LLM call. The user sees an answer only once it is checked, so what they wait is the total time.
-- llama.cpp doesn't count reasoning tokens, so they are estimated from the share of the text that is reasoning.
-- GPU and memory use are of the whole computer.
+- Memory and reasoning tokens are counted with Qwen's own tokenizer, because llama.cpp doesn't report them.
 
-`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (85 checks). `scripts/test_memory.py` tests the memory with the real models: 8/8 answers from memory, 10/10 summaries, and 12/13 replies in two long conversations.
+`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (97 checks). `scripts/test_memory.py` tests the memory with the real models: 8/8 answers from memory, 10/10 summaries, and 12/13 replies in two long conversations.
 
 The LLM calls that run outside a turn, for summaries and document descriptions, are in `logs.background_calls`.
 
-Not built yet: the judge, which will judge the whole question with the whole answer at the end of the day. Its table is empty.
+#### Judge
+
+`uv run judge` scores saved answers (`src/judge/`). It is a batch job, meant for the end of the day, and not scheduled yet. Nobody waits for it, and answering a message doesn't depend on it.
+
+1. It takes answers of ended conversations that have no score yet, with the passages and query results the assistant had.
+2. Qwen lists every claim of the answer with the evidence for it, writes a rationale, and then says yes or no to three things: faithful, relevant, complete. It passes only if all three are yes, and one unsupported claim makes it unfaithful.
+3. If it fails, or the user gave a thumbs down, a second call looks for the cause.
+
+The judge doesn't see the thumbs when it scores, so the two can be compared. It asks Qwen directly, without the gateway's fallback, so no saved conversation leaves the computer. Blocked messages, small talk, failures and answers from memory alone are not judged.
 
 To improve later (decided, not built):
 - **Train our own router.** Either fine-tune a decision model, or train a small BERT classifier (fully or with LoRA) on our own questions. It gives a class and its probabilities in one pass on the CPU, so routing never waits for Qwen. It needs about 1,000 new training questions: the 271 test questions are never used for training. Qwen stays the second opinion when it is unsure. A document on a new topic means new questions and training again, while now only the overview has to change.
@@ -425,10 +439,44 @@ A score only means something together with the exact prompt and data it was meas
 | `sql.review.answer` | Check a draft answer with a fresh context |
 | `sql.review.refusal` | Check whether declining to answer is right |
 | `ingestion.document.describe` | Describe an uploaded document, for the admin to review |
+| `judge.answer.score` | Judge a saved answer: rationale, then three yes/no scores |
+| `judge.answer.cause` | Find what went wrong with an answer that failed or got a thumbs down |
 | `decision.scope.check` | The customer check by OpenDecider-nano. Off by default |
 | `embedding.query.prefix` | Put before every question that is embedded for a search |
 
-### 4.12 Running it
+Every answer is also stored with the versions of the documents, database, models and settings behind it, so that a bad answer can be traced to exactly what produced it.
+
+### 4.12 Monitoring
+
+| Program | What it holds | Port |
+|---|---|---|
+| **Prometheus** | numbers over time: which services are up, requests, response times, tokens, cost, guard decisions, how full the context window gets, GPU, RAM and CPU | 9090 |
+| **Loki**, filled by **Alloy** | what the services print, and one line per message with its path | 3100, 12345 |
+| **Grafana** | the dashboard and the alerts, over Prometheus, Loki and PostgreSQL | 3000 |
+
+They are in `src/monitoring/`, with their settings in `config/`. The assistant works without them. Sign in to http://localhost:3000 as `admin`, with `GRAFANA_ADMIN_PASSWORD` from `.env`.
+
+- **What goes where:** what belongs to one message is in PostgreSQL; what belongs to a service or the computer is in Prometheus; what a service prints is in Loki. Test scores and versions are in MLflow, and the steps of one message can be viewed in Langfuse.
+- **Path of a message:** the Backend writes one line per message: its place, whether a similar earlier question led to the answer or the normal way was needed, every step, tokens, how full the context window was, and which steps failed.
+- **No texts:** Grafana's database login sees only views with numbers (`scripts/setup_monitoring_db.py`), and the services don't log messages or answers. The line of a message has its conversation ID and turn, under which the texts are in PostgreSQL. The one exception is an unexpected crash, whose error text may quote a value.
+- **Alerts** are only shown inside Grafana:
+
+| Alert | When |
+|---|---|
+| The local model doesn't work | Qwen gives no answer for 30 seconds |
+| Questions went to OpenRouter | any call in 10 minutes |
+| A service is down | no answer for 1 minute |
+| The context window is almost full | an LLM call used more than 90% |
+| Many messages look like attacks | the guard stopped more than 3 in 10 minutes |
+| An unsafe query was stopped | any in 10 minutes |
+| Many failed sign-ins | more than 10 in 10 minutes |
+| Many thumbs down | more than 5 in 24 hours |
+| Answers are slow | half of those in 30 minutes took more than 1 minute |
+| Answers fail | more than 2 in 10 minutes |
+| GPU memory is almost full | over 95% for 5 minutes |
+| Many errors in the logs | more than 20 in 10 minutes |
+
+### 4.13 Running it
 
 After the one-time setup below, with PostgreSQL running, one command starts everything (from `poc/`):
 
@@ -448,13 +496,14 @@ Each service can also be started on its own:
 | LLM Gateway | `uv run gateway-svc` | 8003 |
 | Reranker Service | `uv run reranker-svc` | 8002 |
 | Guard Service | `uv run guard-svc` | 8006 |
-| Decision Service | `uv run decision-svc` | 8007 |
-| Decision Gateway | `uv run decision-gateway-svc` | 8009 |
+| Decision Service (off: not used now) | `uv run decision-svc` | 8007 |
+| Decision Gateway (off: not used now) | `uv run decision-gateway-svc` | 8009 |
 | SQL Agent Service | `uv run sql-agent-svc` | 8008 |
 | Chat Service | `uv run chat-svc` | 8005 |
 | Ingestion Service | `uv run ingestion-svc` | 8004 |
 | Prompt Tracking, with MLflow | `uv run prompt-tracking-svc` | 8010, 5000 |
 | Backend | `uv run poc` | 8000 |
+| Prometheus, Loki, Alloy, Grafana | `uv run prometheus-svc`, `loki-svc`, `alloy-svc`, `grafana-svc` | 9090, 3100, 12345, 3000 |
 | Frontend | `npm run dev` (from `poc/src/frontend/`, after `npm install`) | 5173 |
 
 `uv run python scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks the fallback LLM on OpenRouter).
@@ -466,5 +515,7 @@ One-time setup:
 - `uv run python scripts/setup_documents_db.py`: creates the registry tables.
 - `uv run python scripts/setup_memory_db.py`: creates the conversation tables. `scripts/test_conversations.py` tests them (no models needed).
 - `uv run python scripts/setup_sql_agent_role.py`: creates the SQL agent's read-only database role. Run it again after `setup_db.py`.
+- `uv run python scripts/setup_monitoring_db.py`: creates the limited database logins of Grafana and the judge. Run it after `setup_memory_db.py`.
+- `uv run python scripts/install_monitoring.py`: downloads Prometheus, Loki, Alloy and Grafana (about 780 MB) into `storage/monitoring` and checks them against their published checksums. Without it, everything else still runs.
 - `uv run python scripts/seed_documents.py`: ingests the four PDFs through the same API. Stripe Shop Terms → `all`; the others → `staff`.
 - `uv run python scripts/verify_ingestion.py`: checks the result. Embedded texts fit in 512 tokens, every searchable node is stored with the right vectors, every `chunk_id` resolves in storage, each section is found by its own title in the keyword top 10, and the text re-scan finds nothing. Then it lists the PDF lines the coverage check didn't find (`--no-coverage` skips this).

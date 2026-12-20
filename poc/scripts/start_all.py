@@ -7,6 +7,8 @@ right order, waits until each one answers, and watches them. PostgreSQL must be 
 - A port that is already in use: nothing is started, and the script says which one it is.
 - A service that fails while starting: its last lines are shown and everything is stopped.
 - A service that stops later: it is reported, and the others keep running.
+- Monitoring (Prometheus, Loki, Alloy, Grafana) starts last, if it is installed. The app works without:
+  if one of these can't start, it is reported and everything else keeps running.
 
 Run (from poc/):  uv run python scripts/start_all.py
 """
@@ -26,6 +28,8 @@ from pathlib import Path
 from chat import settings as chat_settings
 from ingestion import settings as ingestion_settings
 from models import settings as model_settings
+from monitoring import settings as monitoring_settings
+from monitoring.programs import PROGRAMS
 from prompt_tracking import settings as prompt_settings
 from sql_agent import settings as sql_agent_settings
 from vectordb.serve import QDRANT_PORT
@@ -44,6 +48,7 @@ class Service:
     command: list[str]
     path: str = "/health"
     cwd: Path = POC
+    optional: bool = False  # the app works without it
     process: subprocess.Popen | None = field(default=None, repr=False)
 
     @property
@@ -86,6 +91,24 @@ def services() -> list[list[Service]]:
             Service("backend", 8000, python("ops_assistant:main"), "/openapi.json"),
             Service("frontend", 5173, [npm, "run", "dev", "--", "--port", "5173", "--strictPort"],
                     "/", FRONTEND),
+        ],
+        *monitoring(),
+    ]
+
+
+def monitoring() -> list[list[Service]]:
+    if not all(p.installed for p in PROGRAMS):
+        print("Without monitoring. To add it: uv run python scripts/install_monitoring.py", flush=True)
+        return []
+    s = monitoring_settings
+    return [
+        [
+            Service("prometheus", s.PROMETHEUS_PORT, python("monitoring.serve:prometheus"), "/-/ready", optional=True),
+            Service("loki", s.LOKI_PORT, python("monitoring.serve:loki"), "/ready", optional=True),
+        ],
+        [
+            Service("alloy", s.ALLOY_PORT, python("monitoring.serve:alloy"), "/-/ready", optional=True),
+            Service("grafana", s.GRAFANA_PORT, python("monitoring.serve:grafana"), "/api/health", optional=True),
         ],
     ]
 
@@ -184,8 +207,11 @@ def wait_until_ready(group: list[Service], done: int, total: int) -> int:
     while waiting:
         for service in list(waiting):
             if service.process.poll() is not None:
-                print(f"\n{service.name} stopped while starting. Its last lines:\n{last_lines(service)}")
-                sys.exit(1)
+                print(f"\n{service.name} stopped while starting. Its last lines:\n{last_lines(service)}", flush=True)
+                if not service.optional:
+                    sys.exit(1)
+                waiting.remove(service)
+                continue
             if answers(service):
                 waiting.remove(service)
                 done += 1
@@ -195,8 +221,10 @@ def wait_until_ready(group: list[Service], done: int, total: int) -> int:
         if waiting and time.monotonic() - began > START_TIMEOUT_S:
             for service in waiting:
                 print(f"\n{service.name} gave no answer in {START_TIMEOUT_S} s. Its last lines:\n"
-                      f"{last_lines(service)}")
-            sys.exit(1)
+                      f"{last_lines(service)}", flush=True)
+            if not all(s.optional for s in waiting):
+                sys.exit(1)
+            break
         if waiting:
             time.sleep(0.5)
     return done
@@ -229,8 +257,8 @@ def main() -> None:
             for service in group:
                 start(service)
             done = wait_until_ready(group, done, len(everything))
-        print(f"\nOpen http://localhost:5173   Prompts and test scores: {prompt_settings.MLFLOW_URL}   Logs: {LOGS}\nCtrl+C stops everything.", flush=True)
-        watch(list(everything))
+        print(f"\nOpen http://localhost:5173   Prompts and test scores: {prompt_settings.MLFLOW_URL}   Monitoring: http://localhost:{monitoring_settings.GRAFANA_PORT}   Logs: {LOGS}\nCtrl+C stops everything.", flush=True)
+        watch([s for s in everything if s.process.poll() is None])
     except KeyboardInterrupt:
         print("\nStopping everything.")
     finally:

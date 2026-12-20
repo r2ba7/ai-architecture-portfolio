@@ -6,7 +6,8 @@ from typing import Any
 from . import logs
 from .db import pool
 from .langfuse import langfuse
-from .prompt_versions import add_versions
+from .metrics import count_llm_calls
+from .versions import add_versions
 
 log = logging.getLogger("uvicorn.error")
 
@@ -19,6 +20,7 @@ async def record(reason: str, steps: list[dict[str, Any]], started_at: str) -> N
     if not calls:
         return
     add_versions([s["llm"] for s in calls])
+    count_llm_calls(calls)
     try:
         async with pool.connection() as conn:
             await logs.save_background(conn, reason, calls)

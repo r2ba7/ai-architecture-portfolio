@@ -236,7 +236,7 @@ class DocumentAgent:
         if not problem:
             return {"sources": state["cited"], "reply": state["draft"], "outcome": "answered",
                     "shortcut": "used" if state.get("reusing") else state.get("shortcut")}
-        log.info("Answer rejected (correction %d): %s", state["corrections"], problem[:200])
+        log.info("Answer rejected (correction %d)", state["corrections"])
         if state["corrections"] < settings.MAX_CORRECTIONS and not state.get("reusing"):
             return {"problem": problem}
         # Better no answer than one that could not be confirmed.

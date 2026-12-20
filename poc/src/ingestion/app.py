@@ -13,6 +13,8 @@ from typing import Annotated
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, status
 
+from monitoring.metrics import measure
+
 from . import settings
 from .clients import EmbeddingClient, GatewayClient
 from .pipeline import IngestionPipeline
@@ -51,6 +53,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Ingestion Service", lifespan=lifespan)
+measure(app)
 
 
 def pipeline(request: Request) -> IngestionPipeline:

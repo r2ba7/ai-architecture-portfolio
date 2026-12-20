@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from './api'
 import type { Feedback, Rating } from './api'
@@ -62,19 +62,30 @@ function Choice<T extends string>({ options, chosen, save }: {
   )
 }
 
-/** Good, neutral or bad for the whole conversation. */
-export function RatingPrompt({ conversationId, rating, onRated }: {
+/** Asked when a conversation ends: good, neutral, bad, or skip. */
+export function RateConversation({ conversationId, onDone, onCancel }: {
   conversationId: string
-  rating: Rating | null
-  onRated: (rating: Rating) => void
+  onDone: () => void
+  onCancel: () => void
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+
   return (
-    <div className="rating" role="group" aria-label="Rate this conversation">
-      <span>{rating ? 'Thanks for the rating' : 'How is this conversation going?'}</span>
-      <Choice options={RATINGS} chosen={rating} save={async (value) => {
-        await api.conversations.rate(conversationId, value)
-        onRated(value)
-      }} />
+    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel() }}>
+      <div className="card modal rate-conversation" role="dialog" aria-modal="true" aria-labelledby="rate-title">
+        <h2 id="rate-title">How was this conversation?</h2>
+        <div className="rating" role="group" aria-label="Rate this conversation">
+          <Choice options={RATINGS} chosen={null} save={async (value) => {
+            await api.conversations.rate(conversationId, value)
+            onDone()
+          }} />
+        </div>
+        <button type="button" className="link" autoFocus onClick={onDone}>Skip</button>
+      </div>
     </div>
   )
 }

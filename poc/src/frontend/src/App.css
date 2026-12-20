@@ -400,6 +400,10 @@ textarea { resize: vertical; line-height: 1.5; }
   color: var(--muted);
   font-size: 13px;
 }
+.rate-conversation { width: min(360px, 100%); align-items: center; text-align: center; }
+.rate-conversation .rating { gap: 12px; }
+.rate-conversation button.rate { width: 44px; height: 44px; }
+.rate-conversation button.rate svg { width: 22px; height: 22px; }
 button.rate {
   display: inline-grid;
   place-items: center;

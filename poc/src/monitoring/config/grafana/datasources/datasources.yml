@@ -1,0 +1,20 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://127.0.0.1:9090
+    isDefault: true
+    jsonData: { timeInterval: 5s }
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://127.0.0.1:3100
+  # Only sees the views in the schema `reporting`: numbers, no texts.
+  - name: PostgreSQL
+    uid: postgres
+    type: grafana-postgresql-datasource
+    url: localhost:5432
+    user: ops_grafana
+    secureJsonData: { password: $GRAFANA_DB_PASSWORD }
+    jsonData: { database: ops_assistant, sslmode: disable, postgresVersion: 1500, maxOpenConns: 5 }

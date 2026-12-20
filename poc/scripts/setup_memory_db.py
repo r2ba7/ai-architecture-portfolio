@@ -1,6 +1,7 @@
 """Create the conversation and log tables (schemas `memory` and `logs`), written by the Backend.
 
-Additive and idempotent: it never drops tables or rows.
+Idempotent. It never drops a conversation or a log. Only the use of GPU, RAM and CPU, which an earlier
+version kept here, is removed: Prometheus collects it now.
 
     memory.conversations         one row per conversation: owner, times, rating, summary
     memory.conversation_history  one row per turn: message, answer, thumbs, totals
@@ -9,7 +10,6 @@ Additive and idempotent: it never drops tables or rows.
     logs.retrieved_passages      one row per passage a search found
     logs.judgements              one row per judged turn
     logs.background_calls        one row per LLM call outside of a turn: summaries, descriptions
-    logs.system_metrics          GPU, RAM and CPU, every 30 seconds
 
 Row-level security: the Backend's role `ops_app` only sees conversations of the signed-in user
 (app.username, app.role and app.customer_id, set from the verified login token). Without an
@@ -185,13 +185,8 @@ CREATE TABLE IF NOT EXISTS logs.judgements (
         REFERENCES memory.conversation_history(conversation_id, turn) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS logs.system_metrics (
-    measured_at   TIMESTAMPTZ PRIMARY KEY DEFAULT now(),
-    gpu_percent   REAL,                 -- NULL without an NVIDIA GPU
-    gpu_memory_mb INTEGER,
-    cpu_percent   REAL NOT NULL,
-    ram_mb        INTEGER NOT NULL
-);
+DROP TABLE IF EXISTS logs.system_metrics;
+UPDATE memory.conversation_history SET metadata = metadata - 'peak' WHERE metadata ? 'peak';
 
 ALTER TABLE memory.user_summaries ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS owner_only ON memory.user_summaries;
@@ -227,8 +222,7 @@ GRANT UPDATE (last_active_at, ended_at, remembered_at, rating, rated_at, summary
     ON memory.conversations TO {app};
 GRANT UPDATE (feedback, feedback_at) ON memory.conversation_history TO {app};
 GRANT UPDATE (summary, updated_at) ON memory.user_summaries TO {app};
-GRANT INSERT ON logs.steps, logs.retrieved_passages, logs.background_calls, logs.system_metrics
-    TO {app};
+GRANT INSERT ON logs.steps, logs.retrieved_passages, logs.background_calls TO {app};
 """
 
 NO_AGENT_ACCESS = """

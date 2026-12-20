@@ -16,7 +16,6 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import asdict
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID, uuid4
@@ -28,12 +27,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from sql_agent.schemas import PartReport
 
-from .. import background, conversations, logs, memory, similar
+from .. import background, conversations, flow, logs, memory, similar
 from ..auth import User, current_user
 from ..config import settings
 from ..langfuse import langfuse
-from ..monitor import Usage, monitor
-from ..prompt_versions import add_versions
+from ..metrics import count_answer
+from ..versions import add_versions, behind_answer
 
 log = logging.getLogger("uvicorn.error")
 # What the turn itself keeps of the answer; everything else is in its logs.
@@ -107,7 +106,6 @@ async def ask(message: str, remembered: dict[str, Any], user: User) -> AsyncIter
 
 async def save(
     user: User, conversation_id: UUID | None, message: str, event: dict[str, Any], duration_ms: int,
-    peak: Usage,
 ) -> tuple[str | None, int | None]:
     """Save the turn and its logs. Returns the conversation to continue with, and the turn. Never
     raises: the user gets the answer even if it can't be saved."""
@@ -120,17 +118,20 @@ async def save(
     else:
         answer, metadata = event["detail"], {"outcome": "failed"}
     metadata |= {
-        "duration_ms": duration_ms, "totals": logs.totals(steps), "peak": asdict(peak),
-        "versions": trace["versions"] if trace else None,
+        "duration_ms": duration_ms, "totals": logs.totals(steps),
+        "versions": behind_answer(trace["versions"]) if trace else None,
     }
+    count_answer(user.role, metadata, steps)
     new_id = conversation_id or uuid4()
     try:
         async with asyncio.timeout(SAVE_TIMEOUT_S):
             turn = await conversations.save_turn(
                 user, new_id, conversation_id is None, message, answer, metadata, steps)
-    except Exception:
-        log.exception("A turn of conversation %s could not be saved", new_id)
+    except Exception as e:  # without its text: a database error can quote the message
+        log.error("A turn of conversation %s could not be saved: %s", new_id, type(e).__name__)
+        flow.write(new_id, None, user.role, metadata, steps)
         return (str(conversation_id) if conversation_id else None), None
+    flow.write(new_id, turn, user.role, metadata, steps)
     if trace:
         langfuse.send_turn(new_id, turn, user.role, metadata, trace)
     return str(new_id), turn
@@ -140,14 +141,13 @@ async def answer_and_save(
     message: str, conversation_id: UUID | None, user: User
 ) -> AsyncIterator[str]:
     start = time.monotonic()
-    with monitor.peak() as peak:
-        yield line({"type": "progress", "stage": "recall", "part": 1, "parts": 1})
-        remembered = await memory.recall(user, conversation_id)
-        async for event in ask(message, remembered, user):
-            if event["type"] not in ("done", "error"):
-                yield line(event)
+    yield line({"type": "progress", "stage": "recall", "part": 1, "parts": 1})
+    remembered = await memory.recall(user, conversation_id)
+    async for event in ask(message, remembered, user):
+        if event["type"] not in ("done", "error"):
+            yield line(event)
     duration_ms = round((time.monotonic() - start) * 1000)
-    saved_id, turn = await save(user, conversation_id, message, event, duration_ms, peak)
+    saved_id, turn = await save(user, conversation_id, message, event, duration_ms)
     if event["type"] == "done":
         visible = visible_reply(event, user).model_dump()
     else:

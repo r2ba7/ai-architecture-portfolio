@@ -1,14 +1,17 @@
 """Backend Service (FastAPI)."""
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from monitoring.metrics import measure
+
 from . import background
 from .db import pool
 from .langfuse import langfuse
-from .monitor import monitor
-from .prompt_versions import versions
+from .metrics import measure_computer
+from .versions import data_versions, prompt_versions
 from .routes import auth, chat, conversations, documents
 
 
@@ -16,16 +19,16 @@ from .routes import auth, chat, conversations, documents
 async def lifespan(app: FastAPI):
     await pool.open()
     langfuse.start()
-    monitor.start()
-    await versions.refresh()
+    measure_computer()
+    await asyncio.gather(prompt_versions.refresh(), data_versions.refresh())
     yield
     await background.stop()
-    await monitor.stop()
     await langfuse.stop()
     await pool.close()
 
 
 app = FastAPI(title="Operations Assistant — Backend", lifespan=lifespan)
+measure(app)
 app.include_router(auth.router)
 app.include_router(chat.router)
 app.include_router(conversations.router)

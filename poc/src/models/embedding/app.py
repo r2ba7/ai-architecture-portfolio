@@ -11,6 +11,8 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sentence_transformers import SentenceTransformer
 
+from monitoring.metrics import measure
+
 from .. import settings
 
 state: dict = {}
@@ -28,6 +30,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Embedding Service", lifespan=lifespan)
+measure(app)
 
 
 class EmbedRequest(BaseModel):

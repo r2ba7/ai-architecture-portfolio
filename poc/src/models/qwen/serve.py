@@ -66,6 +66,7 @@ def build_command() -> list[str]:
         "--port", str(settings.QWEN_PORT),
         "--ctx-size", settings.QWEN_CTX_SIZE,
         "--n-gpu-layers", settings.QWEN_GPU_LAYERS,
+        "--metrics",  # numbers for Prometheus
         "--jinja",  # use the model's own chat template (needed for tool calling)
     ]
     if settings.QWEN_GPU_LAYERS != "0":

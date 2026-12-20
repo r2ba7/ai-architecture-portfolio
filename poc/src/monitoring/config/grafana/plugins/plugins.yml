@@ -1,0 +1,3 @@
+# None. Without this file Grafana reports an error when it starts.
+apiVersion: 1
+apps: []

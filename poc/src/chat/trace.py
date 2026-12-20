@@ -5,25 +5,22 @@ the Backend saves it (schema `logs`). Prompts are not recorded in full: each LLM
 and fingerprint of its prompt, and the text of every version is in MLflow (prompt_tracking).
 """
 
-import hashlib
-import json
 import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
-from models import settings as model_settings
 from prompt_tracking.prompt import Prompt
+from prompt_tracking.setup import setup
 from sql_agent.schemas import AskOut, LLMCallMetrics
-
-from . import settings
 
 if TYPE_CHECKING:
     from .retrieval import Source
@@ -144,7 +141,7 @@ class Trace:
     def finish(self, cited: "list[Source]") -> TraceOut:
         self._mark("cited", cited)
         return TraceOut(
-            started_at=self.started_at, versions=VERSIONS,
+            started_at=self.started_at, versions=versions(),
             steps=sorted(self.steps, key=lambda s: s.started_ms))
 
 
@@ -179,31 +176,14 @@ def source_refs(sources: "list[Source]") -> list[dict[str, Any]]:
              "node_ids": list(s.node_ids)} for s in sources]
 
 
-def _versions() -> dict[str, Any]:
-    """The setup behind the answers, read once when the service starts."""
+@cache
+def versions() -> dict[str, Any]:
+    """The setup behind the answers, read once, when the service starts. The Backend adds the version
+    numbers, and those of the documents and the database."""
     try:
         commit = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"], cwd=SRC, capture_output=True, text=True,
             timeout=5, check=True).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         commit = None  # not a git checkout
-    limits = {name: getattr(settings, name) for name in (
-        "ROUTE_MIN_PROBABILITY", "SEARCH_LIMIT", "RRF_K", "RERANK_LIMIT", "MAX_SOURCES",
-        "PASSAGE_MIN_SCORE",
-        "NEIGHBOURS", "SECTION_MAX_TOKENS", "CONTEXT_MAX_TOKENS", "REWRITES", "MIN_VOTES",
-        "VOTE_TOP", "MAX_CORRECTIONS",
-        "SIMILAR_CANDIDATES", "SIMILAR_MIN_COSINE", "SIMILAR_MIN_SCORE")}
-    return {
-        "commit": commit,
-        "settings": hashlib.sha256(json.dumps(limits, sort_keys=True).encode()).hexdigest()[:12],
-        "models": {
-            "llm": model_settings.QWEN_MODEL_NAME,
-            "embedding": model_settings.EMBEDDING_MODEL_ID,
-            "reranker": model_settings.RERANKER_MODEL_ID,
-            "guard": model_settings.PIGUARD_MODEL_ID,
-            "decision": model_settings.DECISION_MODEL_ID,
-        },
-    }
-
-
-VERSIONS = _versions()
+    return {"commit": commit, "fingerprints": {d.name: d.fingerprint for d in setup()}}

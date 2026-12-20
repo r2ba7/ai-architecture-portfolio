@@ -44,6 +44,38 @@ class PromptVersions:
             log.warning("No prompt versions: %s", type(e).__name__)
 
 
+class DataVersions:
+    """The current version of the documents, the database, the models and the settings, kept in memory.
+    Asked again in the background, so that nobody waits for it."""
+
+    def __init__(self) -> None:
+        self._known: dict[str, dict[str, int | str]] = {}
+        self._asked = float("-inf")
+        self._refreshing: asyncio.Task[None] | None = None
+
+    def latest(self, name: str) -> dict[str, int | str | None]:
+        """Version number and fingerprint."""
+        if time.monotonic() - self._asked >= settings.LOOKUP_EVERY_S:
+            self._refreshing = asyncio.create_task(self.refresh())
+        return self._known.get(name) or {"version": None, "fingerprint": None}
+
+    def find(self, name: str, fingerprint: str) -> int | None:
+        """None if the current version is another one, or none is known."""
+        known = self.latest(name)
+        return known["version"] if known["fingerprint"] == fingerprint else None
+
+    async def refresh(self) -> None:
+        self._asked = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=settings.LOOKUP_TIMEOUT_S) as http:
+                r = await http.get(f"{settings.PROMPT_TRACKING_URL}/data/in-use")
+                r.raise_for_status()
+                self._known = {d["name"]: {"version": d["version"], "fingerprint": d["fingerprint"]}
+                               for d in r.json()}
+        except (httpx.HTTPError, KeyError, ValueError) as e:
+            log.warning("No data versions: %s", type(e).__name__)
+
+
 class Questions(Protocol):
     @property
     def name(self) -> str: ...

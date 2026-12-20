@@ -9,9 +9,10 @@ Run:  uv run python scripts/test_conversations.py
 
 import asyncio
 import json
+import logging
 import os
+import re
 import sys
-from dataclasses import asdict
 from uuid import UUID, uuid4
 
 import httpx
@@ -19,17 +20,18 @@ import psycopg
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from prometheus_client import REGISTRY
 
-from ops_assistant import background, background_calls, conversations, logs, memory, similar
+from ops_assistant import background, background_calls, conversations, flow, logs, memory, similar
 from ops_assistant.auth import User, create_token
 from ops_assistant.config import settings
 from ops_assistant.db import pool, scoped_connection
 from ops_assistant.langfuse import Langfuse, trace_id
 from ops_assistant.loop import selector_loop
 from ops_assistant.main import app
-from ops_assistant.monitor import Monitor, Usage, monitor
-from ops_assistant.prompt_versions import versions
+from ops_assistant.metrics import measure_computer
 from ops_assistant.routes import chat
+from ops_assistant.versions import behind_answer, data_versions, prompt_versions
 
 # No real user has these names, so real conversations and summaries stay out of it.
 ALFKI = User("test-alfki", "customer", "ALFKI")
@@ -67,7 +69,7 @@ def llm(provider: str, reasoning: int | None, ttft_ms: int | None, prompt: str =
 
 TRACE = {
     "started_at": "2026-12-19T10:00:00+00:00",
-    "versions": {"commit": "abc", "settings": "s1", "models": {"llm": "m"}},
+    "versions": {"commit": "abc", "fingerprints": {"models-in-use": "m1", "settings-chat": "changed"}},
     "steps": [
         step("guard", "prompt_injection", 0, output={"safe": True, "score": 0.01}),
         step("search", "question", 100, input={"query": SECRET}, passages=[
@@ -175,10 +177,17 @@ async def test_turns(a: httpx.AsyncClient) -> str:
           history[3][2] == "Chat Service unreachable" and history[3][3]["outcome"] == "failed")
     check("a customer doesn't get the SQL", first["database"] == [])
     metadata = [h[3] for h in history]
-    check("metadata holds outcome, parts, times, totals, peaks and versions", all(
+    check("metadata holds outcome, parts, times, totals and versions", all(
         k in metadata[0] for k in (
-            "outcome", "parts", "timings_ms", "duration_ms", "totals", "peak", "versions"))
+            "outcome", "parts", "timings_ms", "duration_ms", "totals", "versions"))
           and [m["outcome"] for m in metadata[:4]] == ["answered", "refused", "blocked", "failed"])
+    check("with the versions of models, settings, documents and database; no number for an unknown one",
+          metadata[0]["versions"] == {
+              "commit": "abc", "models-in-use": {"version": 2, "fingerprint": "m1"},
+              "settings-chat": {"version": None, "fingerprint": "changed"},
+              "documents-in-use": {"version": 3, "fingerprint": "d3"},
+              "northwind-database": {"version": None, "fingerprint": None}})
+    check("and nothing about the use of the computer", "peak" not in metadata[0])
     check("texts that are in the logs are not stored twice",
           not {"sources", "database", "trace"} & metadata[0].keys())
     return cid
@@ -275,7 +284,7 @@ async def test_database(cid: str) -> None:
     check("the Backend can't change a saved turn", await denied(
         "UPDATE memory.conversation_history SET answer = 'x'", ALFKI))
     check("the Backend can't delete", await denied("DELETE FROM memory.conversations", ALFKI))
-    for table in ("steps", "retrieved_passages", "background_calls", "judgements", "system_metrics"):
+    for table in ("steps", "retrieved_passages", "background_calls", "judgements"):
         check(f"the Backend can't read logs.{table}", await denied(f"SELECT 1 FROM logs.{table}"))
     check("a user's summary is hidden from others", await denied(
         "INSERT INTO memory.user_summaries (username, role, customer_id, summary) "
@@ -386,34 +395,43 @@ async def broken_summary(*args: object) -> None:
     raise httpx.ConnectError("no LLM (expected in this test)")
 
 
-async def test_monitor() -> None:
-    print("monitor")
-    usage = Usage(None, None, 10.0, 500)
-    usage.raise_to(Usage(50.0, 900, 5.0, 600))
-    usage.raise_to(Usage(None, 800, 7.0, 100))
-    check("the peak keeps the highest of each", usage == Usage(50.0, 900, 10.0, 600))
-    now = monitor.measure()
-    check(f"this computer can be measured: {asdict(now)}", now.ram_mb > 0)
-    saved: list[Usage] = []
+def test_flow() -> None:
+    print("log line of a message")
+    lines: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(record.getMessage())
+    flow.log.addHandler(handler)
+    metadata = {"outcome": "answered", "duration_ms": 900, "totals": logs.totals(TRACE["steps"]),
+                "parts": [{**PARTS[0], "shortcut": "used"}]}
+    steps = [*TRACE["steps"], TRACE["steps"][-1]]
+    flow.write(uuid4(), 2, "customer", metadata, steps)
+    flow.log.removeHandler(handler)
+    line = json.loads(lines[0])
+    check("it has the path, and repeated steps are counted",
+          line["path"] == "prompt_injection > question > write_answer > sql_agent > sql_query x2")
+    check("whether a similar question was used", line["parts"] == [
+        {"place": "orders", "sure": 0.9, "similar_question": "used"}])
+    check("how full the context window was", line["context_tokens"] == 1200 and line["context_percent"] == 15)
+    check("which steps failed, and that another model helped out",
+          line["failed_steps"] == ["sql_query", "sql_query"] and line["fallback_model"])
+    check("but no text of the user", SECRET not in lines[0])
 
-    async def save(usage: Usage) -> None:
-        saved.append(usage)
 
-    own = Monitor()
-    own._save = save
-    own.start()
-    try:
-        with own.peak() as peak:
-            peak.ram_mb = 0
-            await asyncio.sleep(2.5)
-            check("it measures while an answer is made", peak.ram_mb > 0)
-        check("but saves only at the interval", len(saved) == 1)
-    finally:
-        await own.stop()
-    await Monitor._save(Usage(None, None, 1.0, -1))  # recognizable; removed at once
-    with superuser() as conn:
-        found = conn.execute("DELETE FROM logs.system_metrics WHERE ram_mb = -1").rowcount
-    check("a measurement is saved", found == 1)
+def metric(name: str, **labels: str) -> float:
+    return REGISTRY.get_sample_value(name, labels) or 0
+
+
+async def test_metrics(a: httpx.AsyncClient, answered_before: float) -> None:
+    print("metrics for Prometheus")
+    measure_computer()
+    check("this computer can be measured", metric("computer_ram_used_bytes") > 0 and metric("computer_ram_total_bytes") > 0)
+    check("answers are counted", metric("assistant_answers_total", outcome="answered", role="customer") > answered_before)
+    check("with the tokens of their LLM calls", metric("assistant_llm_tokens_total", kind="input", provider="qwen") >= 1000)
+    text = (await a.get("/metrics")).text
+    check("the page has requests with the route, not the address", 'route="/api/chat"' in text
+          and "{conversation_id}" in text)
+    check("and no text of a user, no username and no id of a conversation", not any(
+        s in text for s in (SECRET, "test-alfki", "refused me")) and not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", text))
 
 
 async def test_background_calls() -> None:
@@ -437,7 +455,7 @@ def test_langfuse() -> None:
     sender._provider.add_span_processor(SimpleSpanProcessor(exporter))
     cid = uuid4()
     metadata = {"outcome": "answered", "parts": PARTS, "guard_score": 0.01, "duration_ms": 900,
-                "totals": logs.totals(TRACE["steps"]), "peak": asdict(Usage(90.0, 5000, 10.0, 9000))}
+                "totals": logs.totals(TRACE["steps"]), "versions": behind_answer(TRACE["versions"])}
     sender.send_turn(cid, 3, "customer", metadata, TRACE)
     spans = exporter.get_finished_spans()
     root = next(s for s in spans if s.parent is None)
@@ -512,8 +530,12 @@ async def main() -> bool:
     chat.ask = fake_ask
     similar._send = fake_send
     memory._summarize = fake_summarize
-    versions._known = {("chat.documents.answer", "abc123"): 7}  # as if MLflow knew only this one
-    versions._asked = float("inf")  # and is never asked
+    prompt_versions._known = {("chat.documents.answer", "abc123"): 7}  # as if MLflow knew only this one
+    data_versions._known = {"models-in-use": {"version": 2, "fingerprint": "m1"},
+                            "settings-chat": {"version": 5, "fingerprint": "s5"},
+                            "documents-in-use": {"version": 3, "fingerprint": "d3"}}
+    prompt_versions._asked = data_versions._asked = float("inf")  # and is never asked
+    answered_before = metric("assistant_answers_total", outcome="answered", role="customer")
     await pool.open()
     try:
         async with (client(ALFKI) as a, client(ANATR) as b, client(EMPLOYEE) as e, client(ADMIN) as d):
@@ -526,9 +548,10 @@ async def main() -> bool:
             await test_failures(a, e, cid)
             await test_memory(b, a)
             await test_similar(a)
-            await test_monitor()
+            await test_metrics(a, answered_before)
             await test_background_calls()
             test_langfuse()
+            test_flow()
     finally:
         await background.stop()
         clean_up()

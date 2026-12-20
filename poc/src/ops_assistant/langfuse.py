@@ -87,6 +87,13 @@ def _prompt(llm: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _versions(used: dict[str, Any]) -> dict[str, Any]:
+    """Version numbers as in MLflow, or the fingerprint of one it doesn't know."""
+    numbers = {name: f"v{v['version']}" if v["version"] else v["fingerprint"]
+               for name, v in used.items() if isinstance(v, dict)}
+    return {"commit": used["commit"], **numbers}
+
+
 class Langfuse:
     def __init__(self) -> None:
         self._provider: TracerProvider | None = None
@@ -131,8 +138,7 @@ class Langfuse:
     ) -> None:
         details = {
             "role": role, "turn": turn, "guard_score": metadata.get("guard_score"),
-            **metadata["totals"], **{f"peak_{k}": v for k, v in metadata["peak"].items()},
-            "commit": trace["versions"]["commit"], "settings": trace["versions"]["settings"],
+            **metadata["totals"], **_versions(metadata["versions"]),
         }
         _next_trace_id.set(int(trace_id(conversation_id, turn), 16))
         # Langfuse looks these up on every step, not only on the first.

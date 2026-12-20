@@ -25,6 +25,7 @@ from ingestion.sparse import encode_query
 from ingestion.storage import LocalStorage
 from ingestion.tokens import count_tokens
 from sql_agent.schemas import PartReport
+from monitoring.metrics import measure
 
 from . import settings
 from .clients import ServiceError, Services
@@ -34,7 +35,7 @@ from .nodes import NodeStore
 from .retrieval import Retriever
 from .similar import Answered, SimilarQuestions, learn
 from .state import ChatState, Outcome, Part, listen
-from .trace import Trace, TraceOut, start_trace
+from .trace import Trace, TraceOut, start_trace, versions
 
 log = logging.getLogger("chat")
 
@@ -52,9 +53,10 @@ async def lifespan(app: FastAPI):
     await app.state.similar.open()
     app.state.graph = build_graph(
         services, retriever, app.state.remembering, app.state.similar, build_llm)
-    # Load the BM25 encoder and the tokenizer now, not during the first question.
+    # Load the BM25 encoder and the tokenizer and read the versions now, not during the first question.
     await asyncio.gather(
-        asyncio.to_thread(encode_query, "warm up"), asyncio.to_thread(count_tokens, "warm up")
+        asyncio.to_thread(encode_query, "warm up"), asyncio.to_thread(count_tokens, "warm up"),
+        asyncio.to_thread(versions),
     )
     yield
     await qdrant.close()
@@ -62,6 +64,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Chat Service", lifespan=lifespan)
+measure(app)
 
 
 Role = Literal["admin", "employee", "customer"]

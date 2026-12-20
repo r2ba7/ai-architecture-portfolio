@@ -10,6 +10,7 @@ from chat.document_agent import ANSWER, REWRITE, VERIFY_ANSWER, VERIFY_SOURCES
 from chat.memory import MEMORY_ANSWER, SUMMARIZE, UNDERSTAND
 from chat.prompts import ROUTE_PROMPT
 from ingestion.description import DESCRIBE
+from judge.prompts import CAUSE, SCORE
 from models import settings as model_settings
 from models.scope import scope_request
 from sql_agent.prompts import AGENT, MORE_TABLES, PLAN, REVIEW, REVIEW_REFUSAL, SCOPE, TAKEOVER
@@ -27,7 +28,7 @@ PROMPTS = (
     UNDERSTAND, ROUTE_PROMPT, MEMORY_ANSWER, SUMMARIZE,
     VERIFY_SOURCES, REWRITE, ANSWER, VERIFY_ANSWER,
     SCOPE, PLAN, MORE_TABLES, AGENT, TAKEOVER, REVIEW, REVIEW_REFUSAL,
-    DESCRIBE, DECISION_SCOPE, EMBEDDING_QUERY,
+    DESCRIBE, SCORE, CAUSE, DECISION_SCOPE, EMBEDDING_QUERY,
 )
 if len({p.id for p in PROMPTS}) != len(PROMPTS):
     raise ValueError("Two prompts have the same ID")

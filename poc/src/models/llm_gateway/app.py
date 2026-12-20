@@ -14,6 +14,8 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from monitoring.metrics import measure
+
 from .. import settings
 from ..gateway import Gateway, Provider
 from ..openrouter import provider as openrouter
@@ -26,6 +28,7 @@ gateway = Gateway([
 ])
 
 app = FastAPI(title="LLM Gateway", lifespan=gateway.lifespan)
+measure(app)
 
 
 @app.post("/v1/chat/completions")

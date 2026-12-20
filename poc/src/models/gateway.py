@@ -107,7 +107,9 @@ class Gateway:
                     e.response.status_code == 400 or "Failed to parse tool call" in e.response.text)
                 detail = e.response.text[:200] if isinstance(e, httpx.HTTPStatusError) else str(e)
                 errors[p.name] = f"{type(e).__name__}: {detail}"
-                log.warning("Provider %s failed: %s", p.name, errors[p.name])
+                # Without the detail: it can quote what the model wrote.
+                code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""
+                log.warning("Provider %s failed: %s%s", p.name, type(e).__name__, code)
                 # This request was bad, not that the local model is down.
                 if p.health_url and not rejected:
                     p.set_health(False, "call failed")

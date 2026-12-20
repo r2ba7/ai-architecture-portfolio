@@ -17,6 +17,8 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from psycopg_pool import PoolTimeout
 
+from monitoring.metrics import measure
+
 from . import settings
 from .agent import SqlAgent
 from .guard_client import GuardUnavailable
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SQL Agent Service", lifespan=lifespan)
+measure(app)
 
 
 @app.get("/health", response_model=HealthOut)

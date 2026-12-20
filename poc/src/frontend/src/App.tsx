@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from './api'
-import type { ChatSource, DatabasePart, DatabaseQuery, Rating, Step, User } from './api'
+import type { ChatSource, DatabasePart, DatabaseQuery, Step, User } from './api'
 import { DocumentsPanel } from './Documents'
-import { RatingPrompt, Thumbs } from './Feedback'
+import { RateConversation, Thumbs } from './Feedback'
 import './App.css'
 
 type Theme = 'dark' | 'light'
@@ -88,8 +88,6 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
     </div>
   )
 }
-
-const TURNS_BEFORE_RATING = 3
 
 type Message = {
   from: 'user' | 'bot'
@@ -224,13 +222,13 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [busy, setBusy] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null) // null: not started
-  const [rating, setRating] = useState<Rating | null>(null)
+  const [ending, setEnding] = useState<'new' | 'logout' | null>(null) // the rating is asked first
   const turns = messages.filter((m) => m.from === 'user').length
   const endRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'auto' })
-  }, [messages, busy]) // the rating prompt appears when the answer is done
+  }, [messages, busy])
 
   // Closing or reloading the page ends the conversation too.
   useEffect(() => {
@@ -249,7 +247,18 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
     void endConversation()
     setMessages([])
     setConversationId(null)
-    setRating(null)
+  }
+
+  function finish(next: 'new' | 'logout') {
+    setEnding(null)
+    if (next === 'new') startNew()
+    else void endConversation().then(onLogout)
+  }
+
+  /** Asks for a rating first, if there is something to rate. */
+  function leave(next: 'new' | 'logout') {
+    if (conversationId) setEnding(next)
+    else finish(next)
   }
 
   async function send(e: FormEvent) {
@@ -292,7 +301,8 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
         <strong>Operations Assistant</strong>
         <div className="header-right">
           {/* Not while an answer is being made: it belongs to this conversation. */}
-          <button type="button" className="header-btn secondary" disabled={busy || turns === 0} onClick={startNew}>
+          <button type="button" className="header-btn secondary" disabled={busy || turns === 0}
+            onClick={() => leave('new')}>
             New conversation
           </button>
           {user.role === 'admin' && (
@@ -302,7 +312,7 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           )}
           <span className="muted">
             {user.username} · {user.role}
-            <button className="link" onClick={() => { void endConversation().then(onLogout) }}>Log out</button>
+            <button className="link" onClick={() => leave('logout')}>Log out</button>
           </span>
           <ThemeToggle />
         </div>
@@ -317,9 +327,6 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
             {conversationId && m.turn && <Thumbs conversationId={conversationId} turn={m.turn} />}
           </div>
         ))}
-        {conversationId && !busy && turns >= TURNS_BEFORE_RATING && (
-          <RatingPrompt conversationId={conversationId} rating={rating} onRated={setRating} />
-        )}
         <div ref={endRef} />
       </main>
       <form className="composer" onSubmit={send}>
@@ -327,6 +334,9 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           onChange={(e) => setInput(e.target.value)} />
         <button disabled={busy || !input.trim()}>Send</button>
       </form>
+      {ending && conversationId && (
+        <RateConversation conversationId={conversationId} onDone={() => finish(ending)} onCancel={() => setEnding(null)} />
+      )}
       {showDocs && <DocumentsPanel onClose={() => setShowDocs(false)} />}
     </div>
   )

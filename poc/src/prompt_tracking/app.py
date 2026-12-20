@@ -16,6 +16,8 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from monitoring.metrics import measure
+
 from . import data, server, settings
 from .catalog import PROMPTS
 from .setup import setup
@@ -32,7 +34,9 @@ async def lifespan(app: FastAPI):
         app.state.prompts = registered = await asyncio.to_thread(store.sync, PROMPTS)
         for p in registered:
             log.info("%s v%d%s", p.id, p.version, "  NEW" if p.new else "")
-        for d in await asyncio.to_thread(record_all, store):
+        recorded = await asyncio.to_thread(record_all, store)
+        app.state.data = {d.name: d for d in recorded}
+        for d in recorded:
             log.info("%s v%d%s", d.name, d.version, f"  NEW: {d.changes}" if d.new else "")
         yield
     finally:
@@ -50,6 +54,7 @@ def record_all(store: PromptStore) -> list[DataVersion]:
 
 
 app = FastAPI(title="Prompt Tracking Service", lifespan=lifespan)
+measure(app)
 
 
 class PromptOut(BaseModel):
@@ -145,13 +150,22 @@ def to_out(d: DataVersion) -> DataOut:
 @app.get("/data", response_model=list[DataOut])
 def all_data(request: Request) -> list[DataOut]:
     """The current version of all data. Changes since the last time are recorded first."""
-    return [to_out(d) for d in record_all(request.app.state.store)]
+    recorded = record_all(request.app.state.store)
+    request.app.state.data |= {d.name: d for d in recorded}
+    return [to_out(d) for d in recorded]
+
+
+@app.get("/data/in-use", response_model=list[DataOut])
+def data_in_use(request: Request) -> list[DataOut]:
+    """The same from memory, without looking for changes: quick enough for every answer."""
+    return [to_out(d) for d in request.app.state.data.values()]
 
 
 @app.post("/data/{name}", response_model=DataOut)
 def record_data(request: Request, name: str) -> DataOut:
     """Called after the documents or the database have changed."""
-    return to_out(request.app.state.store.record_data(read_live(name)))
+    recorded = request.app.state.data[name] = request.app.state.store.record_data(read_live(name))
+    return to_out(recorded)
 
 
 @app.get("/health")

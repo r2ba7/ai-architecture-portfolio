@@ -1,0 +1,25 @@
+# What Prometheus collects, and how often. The ports are the defaults of each service.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: services
+    static_configs:
+      - { targets: ["127.0.0.1:8000"], labels: { service: backend } }
+      - { targets: ["127.0.0.1:8001"], labels: { service: embedding } }
+      - { targets: ["127.0.0.1:8002"], labels: { service: reranker } }
+      - { targets: ["127.0.0.1:8003"], labels: { service: llm-gateway } }
+      - { targets: ["127.0.0.1:8004"], labels: { service: ingestion } }
+      - { targets: ["127.0.0.1:8005"], labels: { service: chat } }
+      - { targets: ["127.0.0.1:8006"], labels: { service: guard } }
+      - { targets: ["127.0.0.1:8008"], labels: { service: sql-agent } }
+      - { targets: ["127.0.0.1:8010"], labels: { service: prompt-tracking } }
+      - { targets: ["127.0.0.1:8080"], labels: { service: qwen } }
+      - { targets: ["127.0.0.1:6333"], labels: { service: qdrant } }
+  - job_name: monitoring
+    static_configs:
+      - { targets: ["127.0.0.1:9090"], labels: { service: prometheus } }
+      - { targets: ["127.0.0.1:3100"], labels: { service: loki } }
+      - { targets: ["127.0.0.1:12345"], labels: { service: alloy } }
+      - { targets: ["127.0.0.1:3000"], labels: { service: grafana } }

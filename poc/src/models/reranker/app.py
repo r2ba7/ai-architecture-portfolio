@@ -10,6 +10,8 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sentence_transformers import CrossEncoder
 
+from monitoring.metrics import measure
+
 from .. import settings
 
 state: dict = {}
@@ -29,6 +31,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Reranker Service", lifespan=lifespan)
+measure(app)
 
 
 class RerankRequest(BaseModel):

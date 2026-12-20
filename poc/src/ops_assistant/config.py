@@ -55,7 +55,6 @@ class Settings:
     # Measurements
     llm_prices = LLM_PRICES
     context_window: int = int(os.getenv("QWEN_CTX_SIZE", "8192"))
-    metrics_interval_s: float = float(os.getenv("METRICS_INTERVAL_S", "30"))
     langfuse_public_key: str = os.getenv("LANGFUSE_PUBLIC_KEY", "")
     langfuse_secret_key: str = os.getenv("LANGFUSE_SECRET_KEY", "")
     langfuse_base_url: str = os.getenv("LANGFUSE_BASE_URL", "").rstrip("/")

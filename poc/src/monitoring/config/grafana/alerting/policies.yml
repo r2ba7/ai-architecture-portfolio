@@ -1,0 +1,21 @@
+# Alerts are only shown in Grafana: every notification is muted, at all times.
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: nobody # every alert needs a receiver; this one is never called
+    receivers:
+      - uid: nobody
+        type: webhook
+        settings: { url: "http://127.0.0.1:3000/api/health" }
+muteTimes:
+  - orgId: 1
+    name: inside Grafana only
+    time_intervals:
+      - times: [{ start_time: "00:00", end_time: "24:00" }]
+policies:
+  - orgId: 1
+    receiver: nobody
+    routes:
+      - receiver: nobody
+        object_matchers: [["alertname", "=~", ".+"]]
+        mute_time_intervals: [inside Grafana only]
