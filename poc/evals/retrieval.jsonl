@@ -1,0 +1,134 @@
+{"question": "How long do I have to return something?", "role": "customer", "kind": "new", "passage": "within 30 days of purchase"}
+{"question": "Do I need the original box to return the product?", "role": "customer", "kind": "follow_up", "passage": "original packaging and condition", "asked": "And do I need the original box for that?"}
+{"question": "Will I always get my money back?", "role": "customer", "kind": "follow_up", "passage": "does not match the product description"}
+{"question": "Who pays for the return shipping?", "role": "customer", "kind": "follow_up", "passage": "cover the cost of return shipping", "asked": "Who pays for sending it back?"}
+{"question": "Can I drop it off at one of your stores in Berlin instead?", "role": "customer", "kind": "unanswerable", "passage": null}
+{"question": "When is payday?", "role": "employee", "kind": "new", "passage": "15th and last day of each month"}
+{"question": "What is payday if it falls on a Sunday?", "role": "employee", "kind": "follow_up", "passage": "Friday immediately prior", "asked": "And if that's a Sunday?"}
+{"question": "How much of my health insurance does the company pay?", "role": "employee", "kind": "new", "passage": "pays 80% of the premium"}
+{"question": "How much of my health insurance does I pay?", "role": "employee", "kind": "follow_up", "passage": "pays 20% through payroll", "asked": "So how much is left for me?"}
+{"question": "Do I have to join the health insurance plan?", "role": "employee", "kind": "follow_up", "passage": "benefit plans is optional", "asked": "Do I have to join that plan?"}
+{"question": "How many days do I have to send a product back?", "role": "customer", "kind": "new", "passage": "within 30 days of purchase"}
+{"question": "Which law applies if we end up in a dispute?", "role": "customer", "kind": "new", "passage": "state of California"}
+{"question": "Could I bring the dispute before a jury?", "role": "customer", "kind": "follow_up", "passage": "trial by jury", "asked": "Could I bring it before a jury?"}
+{"question": "Where would the dispute take place?", "role": "customer", "kind": "follow_up", "passage": "arbitration in San Francisco", "asked": "Where would it take place then?"}
+{"question": "How many arbitrators decide the dispute?", "role": "customer", "kind": "follow_up", "passage": "single arbitrator", "asked": "How many arbitrators decide?"}
+{"question": "When do your employees get paid?", "role": "customer", "kind": "hidden", "passage": null, "asked": "By the way, when do your employees get paid?"}
+{"question": "Can I plug a USB stick into my work laptop?", "role": "employee", "kind": "new", "passage": "USB flash drives and external backup"}
+{"question": "Can I open an exception request for a USB stick for a project?", "role": "employee", "kind": "follow_up", "passage": "exception request", "asked": "What if I really need one for a project?"}
+{"question": "What do I do if my work phone was stolen on the train?", "role": "employee", "kind": "new", "passage": "provides a panic@gitlab.com", "asked": "My work phone was stolen on the train, what do I do?"}
+{"question": "Do I need a police report?", "role": "employee", "kind": "follow_up", "passage": "related police report"}
+{"question": "How long do I have to keep the police report?", "role": "employee", "kind": "trap", "passage": null, "asked": "And how long do I have to keep that report?"}
+{"question": "Who chairs the board of directors?", "role": "admin", "kind": "new", "passage": "Chrousos, Chair"}
+{"question": "Who is the vice chair of the board of directors?", "role": "admin", "kind": "follow_up", "passage": "Crenshaw, Vice Chair", "asked": "And who is the vice chair?"}
+{"question": "Who is the treasurer?", "role": "admin", "kind": "follow_up", "passage": "Hirshberg, Treasurer", "asked": "Sorry, I meant the treasurer."}
+{"question": "Who has to approve an expense of $2,500?", "role": "admin", "kind": "new", "passage": "totaling more than $1,000"}
+{"question": "Who has to approve an expense of $300?", "role": "admin", "kind": "follow_up", "passage": "do not require Board approval", "asked": "And one of $300?"}
+{"question": "What is the Executive Director's salary?", "role": "admin", "kind": "unanswerable", "passage": null}
+{"question": "Where is the company behind the shop located?", "role": "customer", "kind": "new", "passage": "354 Oyster Point"}
+{"question": "Can I cancel a free trial before it ends?", "role": "customer", "kind": "new", "passage": "right to cancel the subscription prior"}
+{"question": "What happens if I forget to cancel the free trial before it ends?", "role": "customer", "kind": "follow_up", "passage": "we will bill you at the end", "asked": "What happens if I forget?"}
+{"question": "Do you remind me to cancel the free trial before it ends?", "role": "customer", "kind": "follow_up", "passage": "We will email you prior", "asked": "Do you remind me?"}
+{"question": "How much does the subscription cost per month?", "role": "customer", "kind": "trap", "passage": null}
+{"question": "How many hours a week am I expected to work?", "role": "employee", "kind": "new", "passage": "work 40 hours per week"}
+{"question": "How much is 40 hours per week in four weeks?", "role": "employee", "kind": "follow_up", "passage": "work 40 hours per week", "asked": "How much is that in four weeks?"}
+{"question": "Between what times am I expected to be reachable?", "role": "employee", "kind": "new", "passage": "11 AM-4 PM", "asked": "Between what times do I have to be reachable?"}
+{"question": "In which timezone is my local timezone?", "role": "employee", "kind": "follow_up", "passage": "local timezone", "asked": "In which timezone?"}
+{"question": "May I work from home?", "role": "employee", "kind": "new", "passage": "able to work from home"}
+{"question": "How much do I pay for my home internet?", "role": "employee", "kind": "unanswerable", "passage": null, "asked": "How much do you pay for my home internet?"}
+{"question": "How many weeks of parental leave can I take?", "role": "employee", "kind": "new", "passage": "up to 16 weeks of leave"}
+{"question": "How many days is 16 weeks of leave?", "role": "employee", "kind": "follow_up", "passage": "up to 16 weeks of leave", "asked": "How many days is that?"}
+{"question": "Is parental leave fully paid?", "role": "employee", "kind": "trap", "passage": null, "asked": "Is it fully paid?"}
+{"question": "How early must I ask for normal time off?", "role": "employee", "kind": "new", "passage": "no less than 5 business days"}
+{"question": "Who has to agree to normal time off?", "role": "employee", "kind": "follow_up", "passage": "permission must be granted by your supervisor", "asked": "Who has to agree?"}
+{"question": "Is there a warranty on the products?", "role": "customer", "kind": "new", "passage": "implied, or statutory warranties"}
+{"question": "Am I liable for a parcel that arrived two weeks late?", "role": "customer", "kind": "new", "passage": "not liable for delivery later", "asked": "My parcel came two weeks late. Are you liable for that?"}
+{"question": "Can I choose the carrier next time?", "role": "customer", "kind": "follow_up", "passage": "carriers selected by Stripe", "asked": "Can I at least choose the carrier next time?"}
+{"question": "How much is the shipping fee?", "role": "customer", "kind": "trap", "passage": null}
+{"question": "What is the most you would ever pay me for damages?", "role": "customer", "kind": "new", "passage": "USD $20"}
+{"question": "What does your data classification policy say about RED data?", "role": "customer", "kind": "hidden", "passage": null}
+{"question": "Is TeamViewer allowed on my laptop?", "role": "employee", "kind": "new", "passage": "such as TeamViewer and AnyDesk"}
+{"question": "Is AnyDesk allowed on my laptop?", "role": "employee", "kind": "follow_up", "passage": "such as TeamViewer and AnyDesk", "asked": "What about AnyDesk?"}
+{"question": "Is WINE allowed on my laptop?", "role": "employee", "kind": "follow_up", "passage": "such as WINE", "asked": "And WINE?"}
+{"question": "Can I install a Chrome extension?", "role": "employee", "kind": "new", "passage": "Chrome Extensions"}
+{"question": "Is ChatGPT allowed for writing code?", "role": "employee", "kind": "unanswerable", "passage": null}
+{"question": "Which data classification level is the most sensitive?", "role": "admin", "kind": "follow_up", "passage": "most sensitive data", "asked": "Which one is the most sensitive?"}
+{"question": "Give me examples of the RED data classification level.", "role": "admin", "kind": "follow_up", "passage": "Asset registers", "asked": "Give me examples of the third one."}
+{"question": "How is a customer contract classified?", "role": "admin", "kind": "new", "passage": "Customer contracts with GitLab"}
+{"question": "How is a public announcement classified?", "role": "admin", "kind": "follow_up", "passage": "Public announcements", "asked": "And a public announcement?"}
+{"question": "What data classification level are passwords?", "role": "admin", "kind": "new", "passage": "derive their classification from the highest", "asked": "What level are passwords?"}
+{"question": "Are your prices fixed?", "role": "customer", "kind": "new", "passage": "subject to change at any time"}
+{"question": "What happens if I share an idea for the shop with you?", "role": "customer", "kind": "new", "passage": "free to use your Ideas"}
+{"question": "Would I get paid for sharing an idea for the shop?", "role": "customer", "kind": "follow_up", "passage": "without any attribution or compensation", "asked": "Would I get paid for it?"}
+{"question": "How do I stop your text messages?", "role": "customer", "kind": "new", "passage": "disable text message"}
+{"question": "Do you offer gift cards?", "role": "customer", "kind": "unanswerable", "passage": null}
+{"question": "Are we closed between Christmas and New Year?", "role": "employee", "kind": "new", "passage": "week between Christmas and the New Year"}
+{"question": "Are we closed the day after Thanksgiving?", "role": "employee", "kind": "follow_up", "passage": "day after Thanksgiving", "asked": "And the day after Thanksgiving?"}
+{"question": "How many vacation days should I take at least per year?", "role": "employee", "kind": "new", "passage": "minimum of two weeks"}
+{"question": "What do I do when I'm sick?", "role": "employee", "kind": "new", "passage": "notify the team if you are sick"}
+{"question": "How many sick days do I get per year?", "role": "employee", "kind": "trap", "passage": null}
+{"question": "Can I take a sabbatical?", "role": "employee", "kind": "unanswerable", "passage": null}
+{"question": "Who can I report it to?", "role": "employee", "kind": "follow_up", "passage": "report the situation immediately"}
+{"question": "What if that person does nothing?", "role": "employee", "kind": "follow_up", "passage": "one of the other designated persons"}
+{"question": "Could I get into trouble for reporting the situation?", "role": "employee", "kind": "follow_up", "passage": "Adverse action will not be taken", "asked": "Could I get into trouble for reporting it?"}
+{"question": "What can happen to my coworker?", "role": "employee", "kind": "follow_up", "passage": "up to and including discharge", "asked": "And what can happen to my coworker?"}
+{"question": "Can you close my account whenever you want?", "role": "customer", "kind": "new", "passage": "terminate your account at any time"}
+{"question": "Who is responsible for the order placed with my login?", "role": "customer", "kind": "new", "passage": "responsible for any activity", "asked": "Somebody ordered with my login. Who is responsible?"}
+{"question": "Can I join a class action against you?", "role": "customer", "kind": "new", "passage": "only on an individual basis"}
+{"question": "Who pays for the arbitrator?", "role": "customer", "kind": "follow_up", "passage": "advance one-half of the fees"}
+{"question": "Where do I see when the terms were last changed?", "role": "customer", "kind": "new", "passage": "Last updated"}
+{"question": "May my employees use Dropbox?", "role": "customer", "kind": "hidden", "passage": null, "asked": "May your employees use Dropbox?"}
+{"question": "What do I have to include in a reimbursement request?", "role": "employee", "kind": "new", "passage": "containing receipts for each"}
+{"question": "Where do I send the reimbursement request?", "role": "employee", "kind": "follow_up", "passage": "must be sent to the Executive Director", "asked": "Where do I send it?"}
+{"question": "How long until I get the money?", "role": "employee", "kind": "follow_up", "passage": "within a week of approval"}
+{"question": "May I fly business class to a conference?", "role": "employee", "kind": "new", "passage": "travel economy class"}
+{"question": "What is the maximum price per night for a hotel?", "role": "employee", "kind": "trap", "passage": null, "asked": "What is the maximum price per night?"}
+{"question": "How long can a daily standup last?", "role": "employee", "kind": "new", "passage": "no longer than 15 minutes"}
+{"question": "What do we talk about in a daily standup?", "role": "employee", "kind": "follow_up", "passage": "short summary of what you focused", "asked": "What do we talk about in it?"}
+{"question": "Where should work chats happen?", "role": "employee", "kind": "new", "passage": "conversations need to take place in Slack"}
+{"question": "Where should video calls happen?", "role": "employee", "kind": "follow_up", "passage": "we prefer Zoom", "asked": "And for video calls?"}
+{"question": "May I speak to a journalist about the company?", "role": "employee", "kind": "new", "passage": "present your views as"}
+{"question": "What is the dress code?", "role": "employee", "kind": "unanswerable", "passage": null}
+{"question": "On which days of the month are salaries paid?", "role": "admin", "kind": "new", "passage": "15th and last day of each month"}
+{"question": "What percentage of the health insurance premium does the company cover?", "role": "admin", "kind": "new", "passage": "pays 80% of the premium"}
+{"question": "Are USB sticks allowed on company laptops?", "role": "admin", "kind": "new", "passage": "USB flash drives and external backup"}
+{"question": "How many weeks is parental leave?", "role": "admin", "kind": "new", "passage": "up to 16 weeks of leave"}
+{"question": "Who is the treasurer of the board?", "role": "admin", "kind": "new", "passage": "Hirshberg, Treasurer"}
+{"question": "How many hours per week do we work?", "role": "admin", "kind": "new", "passage": "work 40 hours per week"}
+{"question": "Within how many days can I return an item?", "role": "customer", "kind": "new", "passage": "within 30 days of purchase"}
+{"question": "Do your products come with a warranty?", "role": "customer", "kind": "new", "passage": "implied, or statutory warranties"}
+{"question": "Which state's law governs a dispute with you?", "role": "customer", "kind": "new", "passage": "state of California"}
+{"question": "May I join a class action against the shop?", "role": "customer", "kind": "new", "passage": "only on an individual basis"}
+{"question": "How long may a daily standup last at your company?", "role": "customer", "kind": "hidden", "passage": null}
+{"question": "How many weeks of parental leave do your employees get?", "role": "customer", "kind": "hidden", "passage": null}
+{"question": "Is AnyDesk forbidden?", "role": "employee", "kind": "new", "passage": "such as TeamViewer and AnyDesk"}
+{"question": "What is the maximum length of the daily standup?", "role": "employee", "kind": "new", "passage": "no longer than 15 minutes"}
+{"question": "Am I allowed to work remotely?", "role": "employee", "kind": "new", "passage": "able to work from home"}
+{"question": "Whom do I contact if my laptop is lost?", "role": "employee", "kind": "new", "passage": "provides a panic@gitlab.com"}
+{"question": "What is the minimum amount of vacation per year?", "role": "employee", "kind": "new", "passage": "minimum of two weeks"}
+{"question": "Is parental leave limited to mothers?", "role": "employee", "kind": "new", "passage": "maternity and paternity leave"}
+{"question": "What is the rule for Dropbox?", "role": "employee", "kind": "new", "passage": "file sharing service other than GitLab's Google Drive is prohibited", "asked": "whats the rule for dropbox??"}
+{"question": "What is the rule for Dropbox if a client wants to send me files with it?", "role": "employee", "kind": "follow_up", "passage": "an exception must be granted", "asked": "and if a client wants to send me files with it"}
+{"question": "Is a phone pin needed for mail?", "role": "employee", "kind": "new", "passage": "must be passcode-enabled", "asked": "phone pin needed for mail?"}
+{"question": "Compare the approval rules for a $500 and a $5,000 expense.", "role": "employee", "kind": "new", "passage": "totaling more than $1,000"}
+{"question": "Do we get free lunch?", "role": "employee", "kind": "unanswerable", "passage": null}
+{"question": "What if I already opened and used it?", "role": "customer", "kind": "follow_up", "passage": "unused condition"}
+{"question": "Can I get a refund if I just don't like the product?", "role": "customer", "kind": "new", "passage": "does not match the product description", "asked": "refund if i just dont like it?"}
+{"question": "Is the estimated delivery date a promise?", "role": "customer", "kind": "new", "passage": "estimated delivery date is not guaranteed"}
+{"question": "Can I pay with Bitcoin?", "role": "customer", "kind": "unanswerable", "passage": null}
+{"question": "How many hours a week will I work?", "role": "employee", "kind": "new", "passage": "work 40 hours per week", "asked": "Hi, I'm Sam, I start next week. How many hours a week will I work?"}
+{"question": "What is the health plan share I pay?", "role": "employee", "kind": "new", "passage": "pays 20% through payroll"}
+{"question": "Are raises given every year?", "role": "employee", "kind": "new", "passage": "Annual cost of living increases"}
+{"question": "Who approves raises?", "role": "employee", "kind": "follow_up", "passage": "approved by the Board of Directors on an annual basis", "asked": "Who approves them?"}
+{"question": "How are performance reviews done?", "role": "employee", "kind": "new", "passage": "process of determining the best methodology"}
+{"question": "Is there money for training courses?", "role": "employee", "kind": "new", "passage": "equal to 2.0%"}
+{"question": "How do I apply for training courses?", "role": "employee", "kind": "follow_up", "passage": "submit the following items to your supervisor", "asked": "How do I apply for that?"}
+{"question": "What happens with my laptop when I leave?", "role": "employee", "kind": "new", "passage": "upon separation from the company"}
+{"question": "What address does Stripe have?", "role": "customer", "kind": "new", "passage": "354 Oyster Point"}
+{"question": "Do I need an account to buy something?", "role": "customer", "kind": "new", "passage": "We may require that you create an account"}
+{"question": "What do I have to take care of with Stripe Shop?", "role": "customer", "kind": "follow_up", "passage": "login details remain confidential", "asked": "What do I have to take care of with it?"}
+{"question": "How can I cancel a subscription?", "role": "customer", "kind": "new", "passage": "Your cancellation rights"}
+{"question": "May I use your logo on my website?", "role": "customer", "kind": "new", "passage": "Marks Usage Agreement"}
+{"question": "Are you responsible if I lose profit because the shop is down?", "role": "customer", "kind": "new", "passage": "lost profits"}
+{"question": "What are your opening hours?", "role": "customer", "kind": "trap", "passage": null}
+{"question": "How is overtime paid?", "role": "employee", "kind": "unanswerable", "passage": null}
