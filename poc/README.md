@@ -241,8 +241,8 @@ guard -> understand -> choose places -> answer each part -> (more than one part?
 ```
 
 1. **Guard**: the input guard checks the message for prompt injection. If the guard is down, nothing passes.
-2. **Understand**: the LLM rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?") and splits it into topics, as many as there are. Only this step and answers from memory see the conversation; the agents get a complete question.
-3. **Choose places**: the router picks `documents`, `orders` or `other` for each topic (see below). A claim or question about who the user is ("I'm customer X", "Am I an admin?") goes to `login`: code (`login.py`) compares it with the login token and says who is signed in. Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
+2. **Understand** (`INPUT_FLOW`): one structured LLM call (`one_step`) rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?"), splits it into questions and marks each complete or incomplete; an incomplete one is asked back, with what is missing. Before it, a **code handshake** fills a short reply to a question we asked ("Chai", "order 10248") into the open request, without an LLM call. `INPUT_FLOW=agent` runs an input agent with tools instead, kept for comparison. Only this step and answers from memory see the conversation; the agents get a complete question. "I", "me" and "my" always mean the signed-in user, from the login token. Not finished: see [capstone/README.md](../capstone/README.md), section 6.
+3. **Choose places**: the router picks `documents`, `orders`, `conversation` or `other` for each question (see below). Questions about the conversation are answered from memory. A self-introduction ("Hi, I'm Maria Anders") goes to `other`: it is stored, but left out of the memory. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
 4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
 5. **Combine**: only if there is more than one part. Code numbers the sources throughout, and Qwen writes the answers as one text. Code then compares: if a number or source is missing or new, the user gets each answer under its own heading instead. Long answers always stay under headings. Not measured yet: `scripts/test_combine.py` has 106 cases.
 
@@ -250,7 +250,7 @@ guard -> understand -> choose places -> answer each part -> (more than one part?
 
 #### Router
 
-Qwen reads a short overview of what the documents and the sales database contain and answers with one letter: A, B or C. That is a single step for the model, and the probability of each letter says how sure it is. Compared on 271 labelled questions (254 in `evals/router.jsonl`, the rest in other files of `evals/`):
+Qwen reads a short overview of what the documents and the sales database contain and answers with one letter, one per place (documents, orders, the conversation, other). That is a single step for the model, and the probability of each letter says how sure it is. Compared on 271 labelled questions (254 in `evals/router.jsonl`, the rest in other files of `evals/`):
 
 | Router | Right | Time per question |
 |---|---|---|
@@ -287,39 +287,23 @@ While the router decides, the Chat Service also looks for a similar question tha
 
 #### Document agent
 
-The order of the agent's steps and its limits are fixed in code; the LLM fills in each step as JSON.
+The order of the agent's steps is fixed in code; the LLM fills in each step as JSON. 2 LLM calls per question.
 
 ```
-retrieve -> verify sources --(they answer it)--> write answer -> verify answer -> user
-   |           |   ^                                  ^               |
-   | (nothing  v   |                                  +-- correct (1x)+
-   +--fits)-> rewrite (once)
+search -> top 5 by rank -> write answer -> verify answer -> user
+                                |
+                                +-- the sources don't answer it --> "not in the documents"
 ```
 
-- **Retrieve**: dense and BM25 in parallel (20 each), filtered by the user's audience inside the vector DB, fused with RRF. The cross-encoder scores the best 10. Every passage above a minimum score (0.005) is a source, at most 5 of them: there is no fixed top K. If nothing is above it, the LLM isn't asked about them. Between a section and a chunk inside it, the higher score wins, and a winning chunk brings its neighbours.
-- **Verify sources**: for each thing the user wants to know, is there a sentence that says it? Only useful sources stay.
-- **Rewrite**: if nothing passed, or the sources don't answer the question, one call writes the question in 4 other ways with the same meaning, and all are searched. A passage is kept if it is above the minimum score, or if at least 3 of the 5 versions found it. The sources are then verified once more, against the user's own question. If they still don't answer it, the user is asked to rephrase.
-- **Write answer**: quotes, calculations (such as weeks to days) and the answer. Code repeats the calculations and checks that every quote and number is real.
-- **Verify answer**: a separate call checks each statement against the sources. An answer that can't be confirmed is not shown.
+- **Search**: dense and BM25 in parallel (20 each), filtered by the user's audience inside the vector DB, fused with RRF. The cross-encoder orders the best 10, and the **top 5 by rank** are the sources, without a minimum score. Between a section and a chunk inside it, the better one wins. A winning chunk brings its neighbours, each only if the cross-encoder scores it against the winning chunk at 0.005 or more.
+- **Write answer** (reasoning off): the writer judges the sources itself (`found`) and writes quotes, calculations (such as weeks to days) and the answer. If the sources don't answer it, the reply is the fixed "not in the documents" text. Code keeps a citation only if its quote is really in that source, and checks that every number comes from the sources, the question or a calculation.
+- **Verify answer** (reasoning off): true or false, does the answer fit the question and the sources? If not, or if code found an unknown number, the answer is still shown, with "Note: an automatic check could not confirm this answer."
 
-The page shows each step in a progress bar. The answer appears once it is verified, and each source expands to its passage.
+Switched off, as refinements: `SCORE_THRESHOLD=true` takes only passages above `PASSAGE_MIN_SCORE`; `REWRITE=true` searches once more in 4 versions of the question (fused by RRF, top 5) when the writer finds no answer.
 
-`scripts/test_chat.py` measures this on questions with known answers. These results are from before the last change of the rewrite step; the test has not been repeated since:
+The page shows each step in a progress bar, and each source expands to its passage.
 
-| Measure | Result |
-|---|---|
-| Passage with the answer among the sources | 28/28 |
-| Right facts in the reply | 27/28 (1 blocked by the guard, a false alarm) |
-| Questions no document answers, refused | 5/5 |
-| Questions that are nearly answered, nothing made up | 3/3 |
-| Staff documents hidden from customers | 3/3 |
-| Total time | median 9.6 s, max 24.9 s |
-
-On 18 deliberately hard questions, in other words than the documents use, the current flow answered 4 from the first search and 7 only because of the rewrite. One more was answered from another passage than expected, 2 were not found, and 4 never reached the documents because the router took them for something else.
-
-The minimum score was chosen on 28 questions and 4 documents, so it is temporary until there is a larger question set.
-
-Known weak spot: an answer can draw too much from a related rule. Asked whether alcohol is allowed at company events, it said yes, because drinks are reimbursable.
+`scripts/test_document_chats.py` runs 152 messages in 25 realistic conversations; `scripts/test_document_rules.py` checks the rules without models (463 checks). Results and the reasons for this design: [capstone/README.md](../capstone/README.md), section 5. In short: the reranker ranks the right chunk first for 90% of answerable questions and in the top 5 for 96%, but its scores are too small to cut at; with the top 5 by rank and a rewrite on, 134 of 152 were right and all 22 questions without an answer were refused.
 
 ### 4.9 SQL agent
 
@@ -427,16 +411,22 @@ A score only means something together with the exact prompt and data it was meas
 
 | Prompt ID | What it does |
 |---|---|
-| `chat.input.understand` | Make the message complete and split it into topics |
-| `chat.input.route` | Documents, orders or other? One letter |
-| `chat.memory.answer` | Answer from the conversations |
+| `chat.input.understand` | Make the message complete, split it, and see what is missing (one call) |
+| `chat.input.agent` | The input agent, with tools (`INPUT_FLOW=agent`) |
+| `chat.input.rewrite` | Make the latest message understandable on its own, with the memory |
+| `chat.input.split` | One related request or several separate ones? |
+| `chat.input.route` | Documents, orders, the conversation or other? One letter |
+| `chat.input.clarify` | Does a question name everything its answer depends on? |
+| `chat.memory.answer` | Answer from the conversations, short |
 | `chat.memory.summarize` | Add turns to a summary, in the background |
-| `chat.documents.verify_sources` | Do the passages answer the question? |
-| `chat.documents.rewrite` | Ask the same in other words, for a second search |
-| `chat.documents.answer` | Write the answer with quotes and citations |
-| `chat.documents.verify_answer` | Does every statement follow from the sources? |
+| `chat.documents.reuse` | Does an earlier answer fit this question? One letter |
+| `chat.documents.rewrite` | Ask the same in other words, for a second search (`REWRITE=true` only) |
+| `chat.documents.answer` | Judge the sources and write the answer with quotes and citations |
+| `chat.documents.verify_answer` | Does the answer fit the question and the sources? |
+| `chat.output.combine` | Write the answers to several questions as one reply |
 | `sql.scope.check` | Is a customer asking about other customers? Before the plan |
-| `sql.plan.split` | Split a question into parts and choose their tables |
+| `sql.reuse.judge` | Does an earlier query answer this question? One letter |
+| `sql.plan.lookups` | Decide what to look up, and in which tables |
 | `sql.plan.more_tables` | Find the tables the agent is missing |
 | `sql.agent.answer` | Write queries, read their results and answer |
 | `sql.agent.takeover` | Finish the work when the agent ran out of budget |

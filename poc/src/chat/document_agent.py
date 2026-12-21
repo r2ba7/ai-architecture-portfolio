@@ -1,15 +1,18 @@
-"""The document part: a workflow of 2 LLM calls, 4 when the writer finds no answer.
+"""The document part: a workflow of 2 LLM calls.
 
     retrieve --> write_answer --(answer)--> verify_answer --> reply
-                   |      ^
-       (not found, |      | (sources)
-        first time)v      |
-                  rewrite-+        (not found again, or nothing found: "not in the documents")
+                      |
+                      +--(not found)--> "not in the documents"
+
+With REWRITE on (off by default, to keep the load down), the writer's first "not found" goes to a
+rewrite instead, and the writer tries again: 4 LLM calls then.
+
+    write_answer --(not found, first time)--> rewrite --(sources)--> write_answer
 
 - retrieve: the best MAX_SOURCES by rank (no minimum score, SCORE_THRESHOLD off), with the
   neighbours the cross-encoder scores high enough against the winning chunk (retrieval.py).
-- rewrite: once, when the writer says its sources don't answer (or the search found nothing). The
-  LLM writes the question in REWRITES other ways with the same meaning, in one call, and each is
+- rewrite (REWRITE on only): once, when the writer says its sources don't answer (or the search
+  found nothing). The LLM writes the question in REWRITES other ways with the same meaning, in one call, and each is
   searched the same way. What they found is put in one order by reciprocal rank fusion over the
   versions; the best REWRITE_SOURCES are taken, with their neighbours as above, and the writer
   tries again.
@@ -17,9 +20,8 @@
   the two are the same (sql_agent/reuse.py). Same: the saved answer is given again, with its sources.
 - write_answer: one call (reasoning off), given all the sources. It checks them itself (found: do they answer the
   question, or a part of it?) and writes the answer (quotes, calculations, answer), part of one if
-  the sources hold only part. Not found: a rewrite, the first time; after it "not in the documents",
-  without the verify call. Code
-  checks that quotes and numbers are real.
+  the sources hold only part. Not found: "not in the documents", without the verify call (with
+  REWRITE on, a rewrite first). Code checks that quotes and numbers are real.
 - verify_answer: one call (reasoning off), true or false: does the answer fit the user's question
   and the sources? If not, or if code found numbers the sources don't have, the answer still goes
   out, with the note that an automatic check could not confirm it. There is no correction round.
@@ -251,7 +253,9 @@ class DocumentAgent:
 
     @staticmethod
     def after_retrieve(state: PartState) -> str:
-        return "write_answer" if state["sources"] else "rewrite"
+        if state["sources"]:
+            return "write_answer"
+        return "rewrite" if settings.REWRITE else "give_up"
 
     @staticmethod
     def after_rewrite(state: PartState) -> str:
@@ -262,4 +266,4 @@ class DocumentAgent:
         """The writer said the sources don't answer: search once more in other words, then give up."""
         if not state.get("reply"):
             return "verify_answer"
-        return END if state.get("rewritten") else "rewrite"
+        return "rewrite" if settings.REWRITE and not state.get("rewritten") else END

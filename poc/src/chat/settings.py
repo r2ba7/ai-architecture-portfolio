@@ -48,6 +48,10 @@ NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))  # chunks added on each side of a
 # (Tried before against the question, at 0.9 of the chunk's score, with no rewrite and no votes: it
 # answered less, 73 of the first 99 document questions against 82.)
 NEIGHBOUR_SCORES = os.getenv("NEIGHBOUR_SCORES", "true").lower() == "true"
+# Off: the writer's "not found" is the answer, to keep the load down. On: the question is searched
+# once more in REWRITES versions first (measured on: 134/152 against about 131, but 24 questions
+# took about 6 s longer, for 3 more answers).
+REWRITE = os.getenv("REWRITE", "false").lower() == "true"
 REWRITES = int(os.getenv("REWRITES", "4"))  # versions, all written in one call
 REWRITE_SOURCES = int(os.getenv("REWRITE_SOURCES", "5"))  # passages taken after fusing the versions
 # A longer section can't be returned whole, so only its parts compete.

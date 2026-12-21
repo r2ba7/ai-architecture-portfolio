@@ -10,6 +10,7 @@ from pathlib import Path
 
 from langgraph.graph import END
 
+from chat import settings as chat_settings
 from chat.checks import without_statements
 from chat.document_agent import UNCONFIRMED, AnswerCheck, DocumentAgent, SubmittedAnswer
 from chat.memory import Memory, Question, Remembering, Rewritten, Split, Turn, repeats
@@ -130,12 +131,19 @@ async def test_agent() -> None:
     numbers = await agent.verify_answer({**done, "problem": "These numbers are not in the sources: 7."})
     check("unknown numbers: the note, without a check", numbers["reply"].endswith(UNCONFIRMED))
     check("sources found: write at once", agent.after_retrieve({"sources": [source(text)]}) == "write_answer")
+    rewrite = chat_settings.REWRITE
+    chat_settings.REWRITE = False
+    check("rewrite off: nothing found is no answer", agent.after_retrieve({"sources": []}) == "give_up")
+    check("rewrite off: the writer's not found ends it",
+          agent.after_write({"reply": "not found", "rewritten": False}) == END)
+    chat_settings.REWRITE = True
     check("nothing found: search in other words", agent.after_retrieve({"sources": []}) == "rewrite")
     check("nothing found again: no answer", agent.after_rewrite({"sources": []}) == "give_up")
     check("writer says not found: search in other words once",
           agent.after_write({"reply": "not found", "rewritten": False}) == "rewrite")
     check("writer says not found after the rewrite: no answer",
           agent.after_write({"reply": "not found", "rewritten": True}) == END)
+    chat_settings.REWRITE = rewrite
     check("the same question ends at once", agent.after_compare({"reuse": "same"}) == END)
     check("a different one is searched as usual", agent.after_compare({"reuse": "different"}) == "retrieve")
 
