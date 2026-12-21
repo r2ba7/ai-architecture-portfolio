@@ -36,7 +36,7 @@ from sql_agent import prompts, settings
 from sql_agent.agent import SqlAgent
 from sql_agent.database import Database, Identity, QueryResult
 from sql_agent.errors import explain
-from sql_agent.grounding import ungrounded_numbers
+from sql_agent.grounding import ungrounded_numbers, without_ungrounded
 from sql_agent.guard_client import GuardUnavailable, GuardVerdict, HttpSqlGuard
 from sql_agent.guardrails import SqlRejected, validate
 from sql_agent.hooks import AgentHook
@@ -46,12 +46,13 @@ from sql_agent.mistakes import (
     check_dates,
     check_discount,
     check_filters,
+    check_ids,
     check_period,
     check_totals,
     name_hint,
     only_numbers,
 )
-from sql_agent.schemas import AskOut, Example, ExampleQuery, QueryReport
+from sql_agent.schemas import AskOut, Example, ExampleQuery, FoundName, QueryReport
 from sql_agent.tables import CUSTOMER_TABLES, STAFF_TABLES
 from sql_agent.tools import Attempt, Workspace
 
@@ -400,7 +401,12 @@ NO_DISCOUNT = [
     "SELECT order_id, quantity * unit_price AS total FROM order_details ORDER BY 2 DESC LIMIT 5",
     "SELECT SUM(x.v) FROM (SELECT SUM(unit_price * quantity) AS v FROM order_details GROUP BY order_id) x",
 ]
+WITH_IDS = [
+    f"SELECT SUM(od.order_id * od.unit_price * (1 - od.discount)) AS total_revenue FROM {OD}",
+    f"SELECT od.unit_price * od.product_id FROM {OD}", "SELECT AVG(customer_id) FROM orders", "SELECT SUM(order_id) FROM orders",
+]
 CORRECT_TOTALS = [
+    "SELECT AVG(n) FROM (SELECT customer_id, COUNT(order_id) AS n FROM orders GROUP BY customer_id) x",
     "SELECT SUM(unit_price * quantity) AS gross_amount FROM order_details",
     "SELECT SUM((unit_price * quantity) * (1 - discount)) FROM order_details",
     "SELECT SUM(unit_price * quantity - unit_price * quantity * discount) AS gross FROM order_details",
@@ -421,13 +427,14 @@ CORRECT_TOTALS = [
 
 async def test_mistakes(db: Database) -> None:
     catalog = await db.catalog()
-    for queries, wrong in ((INFLATED + CUT_OFF + NO_DISCOUNT, True), (CORRECT_TOTALS + CORRECT_DATES, False)):
+    for queries, wrong in ((INFLATED + CUT_OFF + NO_DISCOUNT + WITH_IDS, True), (CORRECT_TOTALS + CORRECT_DATES, False)):
         for query in queries:
             valid = validate(query, "admin", catalog, settings.MAX_ROWS)
             try:
                 check_totals(valid.written, catalog)
                 check_dates(valid.written, catalog)
                 check_discount(valid.written)
+                check_ids(valid.written)
                 why = "accepted"
             except SqlRejected as e:
                 why = str(e)
@@ -463,10 +470,12 @@ class ScriptedLLM:
 
     def __init__(self, script: Callable[[list[str], int], str | list[tuple[str, dict]]],
                  tokens: tuple[int, int] = (500, 50), finish: str = "stop",
-                 parts: list[dict] | None = None, others: bool | Callable[[str], bool] = False) -> None:
+                 plan: dict | None = None, others: bool | Callable[[str], bool] = False,
+                 letter: str = "B") -> None:
+        self.letter = letter  # how much the example is like the question
         self.others = others if callable(others) else lambda sent: others
         self.script, self.tokens, self.finish, self.calls = script, tokens, finish, 0
-        self.parts = [{"topic": "t", "question": "q", "tables": ["orders"]}] if parts is None else parts
+        self.plan = {"lookups": ["q"], "tables": ["orders"]} if plan is None else plan
         self.sent: list[tuple[list[str], str]] = []
         self.names: list[str] = []
 
@@ -474,12 +483,15 @@ class ScriptedLLM:
         self.names = [t.name for t in tools]
         return self
 
+    def bind(self, **_: object) -> "OneLetter":
+        return OneLetter(self)
+
     async def ainvoke(self, messages: list, config: object = None, **_: object) -> AIMessage:
         self.sent.append((self.names, "\n".join(m.text for m in messages)))
         if self.names == ["judge_scope"]:
             out = [("judge_scope", {"asks_for": "x", "about_others": self.others(self.sent[-1][1])})]
         elif self.names == ["make_plan"]:
-            out = [("make_plan", {"parts": self.parts})]
+            out = [("make_plan", self.plan)]
         else:
             self.calls += 1
             out = self.script(self.names, self.calls)
@@ -489,6 +501,20 @@ class ScriptedLLM:
             "provider": "scripted", "model": "scripted", "input_tokens": self.tokens[0],
             "cached_input_tokens": 0, "output_tokens": self.tokens[1], "reasoning_tokens": None,
             "tokens_per_second": 1.0, "finish_reason": "tool_calls" if calls else self.finish}})
+
+
+class OneLetter:
+    """The comparison of two questions; not counted and not kept in sent."""
+
+    def __init__(self, llm: ScriptedLLM) -> None:
+        self.llm = llm
+
+    async def ainvoke(self, messages: list) -> AIMessage:
+        self.llm.compared = messages[-1].text
+        return AIMessage(self.llm.letter, response_metadata={"logprobs": {"content": [{"top_logprobs": [
+            {"token": self.llm.letter, "logprob": -0.05}]}]}}, additional_kwargs={"gateway": {
+                "provider": "scripted", "model": "scripted", "input_tokens": 300, "cached_input_tokens": 0,
+                "output_tokens": 1, "reasoning_tokens": None, "tokens_per_second": 1.0, "finish_reason": "length"}})
 
 
 class CountingHook(AgentHook):
@@ -581,6 +607,49 @@ async def test_flow(db: Database) -> None:
     out, llm = await ask(misled, example=example())
     record(group, "example: one that misleads falls back to the plan",
            out.shortcut == "fell_back" and out.status == "answered" and planned(llm), f"{out.shortcut} {out.status}")
+
+    # the same question: code fills in the values and runs the query, the model only writes the answer
+    def write(names: list[str], i: int) -> str | list[tuple[str, dict]]:
+        return [("verdict", {"decision": "approve", "feedback": "ok"})] if is_review(names) else "It is 163 orders."
+
+    by_code = example(question="How many orders did [customer] place?", names=[FoundName(kind="customer", value="ALFKI")],
+                      queries=[ExampleQuery(sql="SELECT COUNT(*) AS n FROM orders WHERE customer_id = '[customer]'")])
+    asked = "How many orders has ALFKI made?"
+    out, llm = await ask(write, example=by_code, question=asked, letter="A")
+    record(group, "same: one call writes the answer, no plan and no review",
+           llm.calls == 1 and out.reuse == "same" and out.shortcut == "used" and out.validated and not planned(llm),
+           f"{llm.calls} {out.reuse} {out.shortcut}")
+    record(group, "same: code put in the customer", "'ALFKI'" in queries(out)[0].sql and queries(out)[0].rows == [[163]])
+    record(group, "same: the judge saw both questions and the query",
+           all(x in llm.compared for x in ("[customer] place?", asked, "COUNT(*)")))
+    out, llm = await ask(write, example=by_code.model_copy(update={"identical": True}), question=asked, letter="C")
+    record(group, "same words: no judge needed", out.reuse == "same" and not hasattr(llm, "compared"))
+    out, llm = await ask(lambda n, i: write(n, i) if is_review(n) or i > 1 else [COUNT], example=by_code,
+                         question=asked, letter="B")
+    record(group, "close: the model edits, and the answer is reviewed",
+           out.reuse == "close" and any(is_review(n) for n, _ in llm.sent))
+    out, llm = await ask(good, example=by_code, question=asked, letter="C")
+    record(group, "different: the normal way", out.reuse == "different" and out.shortcut is None and planned(llm))
+    out, llm = await ask(good, example=by_code.model_copy(update={"names": []}), question=asked, letter="A")
+    record(group, "same, but a value is missing: the model edits", out.reuse == "close", str(out.reuse))
+    none = by_code.model_copy(update={"names": [FoundName(kind="customer", value="XXXXX")]})
+    out, llm = await ask(good, example=none, question=asked, letter="A")
+    record(group, "same, but an unknown customer: the model edits", out.reuse == "close", str(out.reuse))
+    nothing = example(question="q", queries=[ExampleQuery(sql="SELECT order_id FROM orders WHERE freight < 0")])
+    out, llm = await ask(good, example=nothing, letter="A")
+    record(group, "same, but the query finds nothing: the model edits",
+           out.reuse == "close" and out.status == "answered", str(out.reuse))
+    mine = by_code.model_copy(update={"by_customer": True})
+    out, llm = await ask(good, example=mine, question=asked, letter="A")
+    record(group, "a customer's query is never the same for staff", out.reuse == "close", str(out.reuse))
+    out, llm = await ask(write, example=mine, question=asked, letter="A", role="customer", customer="ALFKI")
+    record(group, "same: a customer gets their own rows", queries(out)[0].rows == [[163]] and out.reuse == "same")
+    out, llm = await ask(good, example=mine, question=asked, letter="A", role="customer", customer="WOLZA")
+    record(group, "same: never the rows of another customer",
+           out.reuse == "close" and all("163" not in str(q.rows) for q in queries(out)), str(out.reuse))
+    wrong_number = lambda n, i: write(n, i) if is_review(n) else "It is 999 orders." if i == 1 else "It is 163 orders."  # noqa: E731
+    out, llm = await ask(wrong_number, example=by_code, question=asked, letter="A")
+    record(group, "same: an invented number is still caught", "163" in out.answer and "999" not in out.answer, out.answer)
 
     def unfilled(names: list[str], i: int) -> str | list[tuple[str, dict]]:
         if i == 1:
@@ -691,29 +760,38 @@ async def test_flow(db: Database) -> None:
     out, llm = await ask(asks_for_table)
     record(group, "need_table works once and only for real tables", out.parts[0].tables == ["orders", "shippers"]
            and sum(names == ["choose_tables"] for names, _ in llm.sent) == 1, str(out.parts[0].tables))
-    for parts in ([], [{"topic": "t", "question": "q", "tables": ["nope"]}], [{"wrong": 1}]):
+    for plan in ({"lookups": [], "tables": []}, {"lookups": ["q"], "tables": ["nope"]}, {"lookups": 1}):
         out, llm = await ask(lambda n, i: [("verdict", {"decision": "approve", "feedback": "ok"})] if is_review(n)
-                             else [COUNT] if i <= 2 else "There are 16282 orders.", parts=parts)
-        record(group, f"a useless plan {parts} does not stop the agent", out.status == "answered", out.answer)
+                             else [COUNT] if i <= 2 else "There are 16282 orders.", plan=plan)
+        record(group, f"a useless plan {plan} does not stop the agent", out.status == "answered", out.answer)
 
-    # several parts
-    two = [{"topic": "Orders", "question": "How many orders?", "tables": ["orders"]}, {"topic": "Pets", "question": "How many pets?", "tables": ["customers"]}]
+    # a broad question: everything planned once, all queries in one reply, one answer, one check
+    broad = {"lookups": ["Number of orders", "Freight of all <orders>"], "tables": ["orders"]}
+    freight = ("run_query", {"purpose": "freight", "sql": "SELECT round(sum(freight)::numeric) AS f FROM orders"})
 
-    def two_parts(names: list[str], i: int):
+    def all_at_once(names: list[str], i: int):
         if is_review(names):
             return [("verdict", {"decision": "approve", "feedback": "ok"})]
-        seen = llm.sent[-1][1]
-        if "company_name" in seen:
-            return [("cannot_answer", {"reason": "not_in_database", "explanation": "No pets here."})]
-        return "There are **16282** orders." if "16282" in seen else [COUNT]
+        return [COUNT, freight] if i == 1 else "There are **16282** orders."
 
-    llm = ScriptedLLM(two_parts, parts=two)
-    out = await SqlAgent(guard=StubGuard(), llm=llm, database=db).ask("Orders and pets?", "admin")
-    record(group, "two parts are joined under their topics", out.status == "answered"
-           and out.answer == "Orders\nThere are 16282 orders.\n\nPets\nNo pets here."
-           and [p.status for p in out.parts] == ["answered", "unanswerable"], out.answer)
-    contexts = [text for names, text in llm.sent if "run_query" in names]
-    record(group, "parts don't see each other's tables", not any("freight" in c and "company_name" in c for c in contexts))
+    out, llm = await ask(all_at_once, plan=broad, question="Overview of our orders")
+    record(group, "a broad question takes 4 LLM calls", out.status == "answered" and out.validated
+           and out.metrics.llm_calls == 4 and len(queries(out)) == 2, f"{out.metrics.llm_calls} calls, {len(queries(out))} queries")
+    record(group, "the agent and the check get the list", all(
+        "1. Number of orders\n2. Freight of all (orders)" in llm.sent[i][1] for i in (1, -1)), llm.sent[1][1][-300:])
+    record(group, "the list is in the report", out.parts[0].lookups == broad["lookups"], str(out.parts[0].lookups))
+    out, llm = await ask(good)
+    record(group, "a simple question has no list", "Look up, with" not in llm.sent[1][1] and out.parts[0].lookups == [])
+
+    # one question can't keep the GPU busy: a limit for all its LLM calls together
+    def stubborn(names: list[str], i: int):
+        return [("verdict", {"decision": "fix", "feedback": "x"})] if is_review(names) else [("sample_rows", {"table": "orders"})]
+    normal, settings.MAX_LLM_CALLS = settings.MAX_LLM_CALLS, 5
+    out, llm = await ask(stubborn)
+    record(group, "the limit of LLM calls holds", out.status == "failed" and out.metrics.llm_calls == 5, str(out.metrics.llm_calls))
+    out, llm = await ask(stubborn, example=example())
+    record(group, "also with a similar question that didn't help", out.metrics.llm_calls <= 5, str(out.metrics.llm_calls))
+    settings.MAX_LLM_CALLS = normal
 
     top = ("SELECT p.product_name, d.quantity FROM order_details d JOIN products p USING (product_id) "
            "ORDER BY d.quantity DESC, p.product_id LIMIT 50")
@@ -804,8 +882,8 @@ async def test_flow(db: Database) -> None:
                and order[0] == "judge_scope" and order.count("judge_scope") == 1
                and ("make_plan" in order) != refused, f"{out.status}, {order}")
     about_best = lambda sent: "best customer" in sent.rsplit("<question>", 1)[1]
-    mine = [{"topic": "a", "question": "my orders", "tables": ["orders"]}]
-    out, llm = await ask(finisher, role="customer", customer="ALFKI", parts=mine, others=about_best,
+    mine = {"lookups": ["my orders"], "tables": ["orders"]}
+    out, llm = await ask(finisher, role="customer", customer="ALFKI", plan=mine, others=about_best,
                          question="1. my orders\n2. the best customer")
     order = [names[0] for names, _ in llm.sent]
     plan_text = next((text for names, text in llm.sent if names == ["make_plan"]), "")
@@ -834,6 +912,27 @@ async def test_flow(db: Database) -> None:
         out, _ = await ask(lambda n, i: [("verdict", {"decision": "approve", "feedback": "ok"})] if is_review(n)
                            else text, role="customer", customer="ALFKI")
         record(group, f"'{text}' becomes a real refusal", out.status == status and "cannot_answer" not in out.answer, out.answer)
+
+    # an agent that keeps asking for queries when there are none left
+    def greedy(names: list[str], i: int):
+        if is_review(names):
+            return [("verdict", {"decision": "approve", "feedback": "ok"})]
+        return [("submit_answer", {"answer": "There are 16282 orders."})] if "submit_answer" in names else [COUNT, COUNT, COUNT]
+    out, llm = await ask(greedy)
+    record(group, "asking on without queries left hands over after one warning", out.status == "answered"
+           and out.parts[0].answered_by == "validator" and llm.calls == 5, f"{out.status}, {llm.calls} calls")
+
+    # one number that can't be confirmed doesn't cost the whole answer
+    def rounds(names: list[str], i: int):
+        if is_review(names):
+            return [("verdict", {"decision": "approve", "feedback": "ok"})]
+        return [COUNT] if i == 1 else "There are 16282 orders. That is 1234.5 a year.\n- Average: 77.7\n- Total: 16282"
+    out, llm = await ask(rounds)
+    record(group, "only the sentences with unknown numbers are taken out", out.answer == "There are 16282 orders.\n- Total: 16282"
+           and "1234.5" not in llm.sent[-1][1], out.answer)
+    half = [Attempt("", "SELECT 1", result=QueryResult(["a"], [[424586.905]]))]
+    record(group, "a half cent may be rounded up", ungrounded_numbers("It was $424,586.91.", half) == [])
+    record(group, "an answer of unknown numbers only becomes empty", without_ungrounded("It was 5.\n- 6", half) == "")
 
     # numbers and dates
     found = [Attempt("", "SELECT 1", result=QueryResult(["a", "b"], [["2012-08-22 13:27:12", "2023-10-15 09:15:19"]]))]
@@ -939,7 +1038,8 @@ async def wait_for_gateway() -> None:
     raise SystemExit("LLM Gateway is not healthy")
 
 
-async def test_live(db: Database, guard_mode: str, match: str, repeat: int, group: str = "live") -> None:
+async def test_live(db: Database, guard_mode: str, match: str, repeat: int, group: str = "live",
+                    first: int = 0) -> None:
     data, questions = (BROAD_DATA, BROAD) if group == "broad" else (LIVE_DATA, LIVE)
     async with httpx.AsyncClient(timeout=10) as http:
         guard = HttpSqlGuard(http)
@@ -956,7 +1056,7 @@ async def test_live(db: Database, guard_mode: str, match: str, repeat: int, grou
         agent = SqlAgent(guard=guard, database=db)
         totals: list[AskOut] = []
         cases = [c for c in questions if any(m in c.question.lower() for m in match.lower().split("|"))]
-        cases = [c for c in cases for _ in range(repeat)]
+        cases = [c for c in cases[:first or None] for _ in range(repeat)]
         progress = Progress(f"SQL agent, {group}", len(cases))
         facts = found = out_of_time = 0
 
@@ -990,8 +1090,9 @@ async def test_live(db: Database, guard_mode: str, match: str, repeat: int, grou
                   f"\n         -> [{out.status}] {' '.join(out.answer.split())[:230]}")
             if why:
                 print(f"         why: {why}")
+                print(f"         whole answer: {' '.join(out.answer.split())}")
                 for p in out.parts:
-                    print(f"         part [{p.status}] {p.question} {p.tables} validator: {p.feedback}")
+                    print(f"         part [{p.status}] {p.question} {p.lookups} {p.tables} validator: {p.feedback}")
                 for s in out.steps:
                     print(f"         {s.node} {s.tool} {str(s.args)[:300]} -> {' '.join(s.output.split())[:160]}")
         progress.finish(failed())
@@ -1008,7 +1109,7 @@ async def test_live(db: Database, guard_mode: str, match: str, repeat: int, grou
             if facts:
                 print(f"  Facts found: {found}/{facts}")
                 measured |= {"facts_found": found, "facts": facts}
-            if not match:  # a few chosen questions are no score
+            if not match and not first:  # a few chosen questions are no score
                 right = len(cases) - failed()
                 save_test_run("sql-agent-broad" if group == "broad" else "sql-agent", type(guard).__name__, [
                     prompts.SCOPE, prompts.PLAN, prompts.MORE_TABLES, prompts.AGENT, prompts.REVIEW,
@@ -1026,6 +1127,7 @@ async def main() -> int:
     parser.add_argument("groups", nargs="*", metavar="group", help=f"{', '.join(groups)} (default: all)")
     parser.add_argument("--guard", choices=["auto", "real", "stub"], default="auto", help="SQL guard for live and broad")
     parser.add_argument("--match", default="", help="only live questions containing this text; several: a|b")
+    parser.add_argument("--first", type=int, default=0, help="only the first n live questions")
     parser.add_argument("--repeat", type=int, default=1, help="ask every live question this many times")
     args = parser.parse_args()
     if unknown := set(args.groups) - set(groups):
@@ -1038,7 +1140,7 @@ async def main() -> int:
             print(f"{group} ...")
             start = time.monotonic()
             if group in ("live", "broad"):
-                await test_live(db, args.guard, args.match, args.repeat, group)
+                await test_live(db, args.guard, args.match, args.repeat, group, args.first)
             else:
                 await {"guardrails": test_guardrails, "database": test_database, "mistakes": test_mistakes,
                        "flow": test_flow}[group](db)

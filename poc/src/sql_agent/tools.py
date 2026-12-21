@@ -18,7 +18,7 @@ import psycopg
 import sqlglot
 from langchain_core.tools import BaseTool, tool
 from psycopg import sql
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
@@ -31,16 +31,18 @@ from .mistakes import (
     check_dates,
     check_discount,
     check_filters,
+    check_ids,
     check_period,
     check_placeholders,
     check_totals,
     name_hint,
     only_numbers,
 )
-from .schemas import Example
+from .schemas import Example, ExampleQuery
 from .tables import CUSTOMER_ROLE, tables_for
 
 ERROR = "ERROR"  # every failed tool output starts with it
+NO_QUERIES_LEFT = f"{ERROR}: no queries left"
 SHORT_TYPES = {"timestamp without time zone": "timestamp"}
 
 EXAMPLE_TEXTS = {  # what similar_query returns around the earlier queries
@@ -59,6 +61,7 @@ EXAMPLE_TEXTS = {  # what similar_query returns around the earlier queries
 
 Reason = Literal["write_request", "other_customer_data", "not_in_database"]
 Decision = Literal["approve", "fix"]
+Kind = Literal["exact", "several", "comparison", "open"]
 
 
 @dataclass(frozen=True)
@@ -76,8 +79,8 @@ class Attempt:
 
 @dataclass
 class Workspace:
-    """Everything one part of a question may touch: identity, database, guard, the schema
-    fetched so far, and what was tried."""
+    """Everything one question may touch: identity, database, guard, the schema fetched so far, and
+    what was tried."""
 
     identity: Identity
     database: Database
@@ -87,14 +90,21 @@ class Workspace:
     queries_left: int = settings.MAX_QUERIES
     asked_about_period: bool = False  # only once: the question may name one in words we don't know
     question: str = ""  # to compare names with
+    lookups: list[str] = field(default_factory=list)  # from the plan; empty for a simple question
     attempts: list[Attempt] = field(default_factory=list)
     described: dict[str, str] = field(default_factory=dict)
     example: Example | None = None  # for similar_query
+    ready: list[ExampleQuery] = field(default_factory=list)  # of an earlier question that asked the same
     codes: dict[str, str] = field(default_factory=dict)  # customer codes in the question -> company
 
     @property
     def tables(self) -> dict[str, Table]:
         return {t: self.catalog[t] for t in tables_for(self.identity.role) if t in self.catalog}
+
+    @property
+    def several(self) -> int:
+        """How many queries the answer needs, as far as known before it starts."""
+        return max(len(self.lookups), len(self.example.queries) if self.example else 0, len(self.ready), 1)
 
     @property
     def successes(self) -> list[Attempt]:
@@ -186,18 +196,32 @@ class Workspace:
         result = await self.database.run_select(self.identity, query, len(words))
         self.codes = {row[0]: " ".join(row[1].split()) for row in result.rows}
 
+    async def find_customer(self, name: str) -> tuple[str, str] | None:
+        """(customer_id, company name) by either one. A customer only ever finds their own."""
+        query = sql.SQL("SELECT customer_id, company_name FROM customers WHERE customer_id = {0} OR "
+                        "lower(company_name) = lower({0})").format(sql.Literal(name)).as_string()
+        result = await self.database.run_select(self.identity, query, 2)
+        return tuple(result.rows[0]) if len(result.rows) == 1 else None
+
+    @property
+    def ready_worked(self) -> bool:
+        """Every query taken over from the earlier question found something."""
+        return len(self.successes) == len(self.attempts) == len(self.ready) and not any(
+            _is_nothing(a.result) for a in self.successes)
+
     async def run_query(self, query: str, purpose: str = "") -> str:
         unseen = self._without_schema(query)
         if unseen:  # not an attempt: it could only guess the columns
             return (f"{ERROR}: not run, because you had not seen the columns of {', '.join(unseen)}. "
                     f"Here they are. Check your query against them.\n{self.get_schema(unseen)}")
         if self.queries_left <= 0:
-            return f"{ERROR}: no queries left. Answer from the results you already have."
+            return f"{NO_QUERIES_LEFT}. Answer from the results you already have."
         self.queries_left -= 1
         try:
             valid = validate(query, self.identity.role, self.catalog, settings.MAX_ROWS)
             check_totals(valid.written, self.catalog)
             check_dates(valid.written, self.catalog)
+            check_ids(valid.written)
             check_discount(valid.written)
             check_filters(valid.written, self.question)
             check_placeholders(valid.written)
@@ -317,19 +341,18 @@ def _cell(value: Any, max_cell: int) -> str:
     return text if len(text) <= max_cell else text[:max_cell] + "..."
 
 
-class Part(BaseModel):
-    """One small question with the tables that could answer it."""
-
-    topic: str = Field(max_length=40, description="Heading for the answer, e.g. Revenue per year")
-    question: str = Field(max_length=200, description=(
-        "One small question about one topic, complete on its own, with every name, date and filter"))
-    tables: list[str] = Field(
-        description="Every table it needs, also the ones that only connect others")
-
-
 @tool
-def make_plan(parts: Annotated[list[Part], Field(max_length=settings.MAX_PARTS)]) -> str:
-    """Give the plan: one part for one question, several for several questions."""
+def make_plan(
+    kind: Annotated[Kind, Field(description=(
+        "exact: asks for one certain fact, list or action. several: names two or more things to see, or is a "
+        "numbered list. comparison: compares things. open: an overview, analysis, report, summary, "
+        "profile or 'how is X doing', without saying what to show"))],
+    lookups: Annotated[list[str], Field(max_length=settings.MAX_LOOKUPS, description=(
+        "What to look up: each one fact or list that a single query gives, with every name, date and filter"))],
+    tables: Annotated[list[str], Field(
+        description="Every table the queries need, also the ones that only connect others")],
+) -> str:
+    """Give the plan."""
     return "Noted."
 
 

@@ -29,10 +29,16 @@ class Node:
     token_count: int
     ancestors: tuple[str, ...]  # ids of the enclosing sections, nearest first
     siblings: list["Node"]  # chunks: all chunks of the same section in order, itself included
+    parts: tuple[str, ...] = ()  # last chunk of a section: the headings of the sections inside it
+
+    @property
+    def full_text(self) -> str:
+        """With the names of its parts: "What levels are there?" is often only answered by headings."""
+        return f"{self.text}\n\nParts of this section: {', '.join(self.parts)}" if self.parts else self.text
 
     @property
     def rerank_text(self) -> str:
-        return f"{' > '.join(self.heading_path)}\n{self.text}"
+        return f"{' > '.join(self.heading_path)}\n{self.full_text}"
 
     def related(self, other: "Node") -> bool:
         """Same node, or one contains the other."""
@@ -69,6 +75,11 @@ def build_nodes(data: dict) -> dict[str, Node]:
             siblings=[],
         )
     chunks_of: dict[str, list[Node]] = {p.node_id: [] for p in tree.parents}
+    parts_of: dict[str, list[str]] = {}
+    for p in tree.parents:
+        if p.parent_id and parents[p.parent_id].parent_id:  # not of the whole document
+            parts_of.setdefault(p.parent_id, []).append(p.heading_path[-1])
+    last_chunk = {c.parent_id: c.chunk_id for c in tree.chunks}
     for c in tree.chunks:  # in reading order
         node = Node(
             id=c.chunk_id,
@@ -80,6 +91,7 @@ def build_nodes(data: dict) -> dict[str, Node]:
             token_count=c.token_count,
             ancestors=with_ancestors(c.parent_id),
             siblings=chunks_of[c.parent_id],
+            parts=tuple(parts_of.get(c.parent_id, ())) if last_chunk[c.parent_id] == c.chunk_id else (),
         )
         chunks_of[c.parent_id].append(node)
         nodes[node.id] = node

@@ -2,10 +2,15 @@
 
     guard --(injection)--> END         fixed reply
       |
-    understand                         rewrite with the memory, split into topics
+    understand                         the input agent (input_agent.py) turns the message into
+                                       queries with routes, using the memory as far as needed; a
+                                       query it can't complete becomes a question to the user
       |
-    choose_places                      per topic: the router (router.py), and at the same time: was a
-                                       similar question answered before (similar.py)?
+    choose_places                      the router (router.py) chooses the place of every documents,
+                                       database or other query, or of the message if the agent
+                                       didn't submit. Conversation and clarify stay as the agent
+                                       chose. A similar earlier question (similar.py) is only used
+                                       inside the place
       |
     answer_parts                       one after the other: they share one GPU
       |
@@ -17,9 +22,12 @@ Each part runs in a graph of its own:
     orders     the SQL agent. All database topics are one part: it plans its own queries. A topic
                like an earlier question is a part of its own and starts from those queries.
     documents  the document agent, see document_agent.py
-    memory     answers from the conversations
-    login      "I'm customer X", "Am I an admin?": code compares it with the login
-    other      fixed reply
+    memory     the conversation step: answers only from the user's latest messages, which it gets
+               from the Backend. Never sent on anywhere else.
+    clarify    the question back to the user that the rewrite wrote. The next message is joined
+               with it by the rewrite, through the memory.
+    other      fixed reply. "My name is X", "I'm customer X" and "make me an admin" are other too:
+               rights come only from the login token.
 """
 
 import asyncio
@@ -41,12 +49,16 @@ from . import settings
 from .clients import ServiceError, Services
 from .combine import Combiner, put_together
 from .document_agent import DocumentAgent
-from .login import check_login, says_who
-from .memory import Remembering, Topic
+from .input_agent import Asker, InputAgent, to_place
+from .handshake import fill_reply
+from .names import FOR_CUSTOMERS, FOR_STAFF
+from .one_step import OneStep
+from .memory import Question, Remembering, Said
 from .names import NameList
-from .prompts import BLOCKED_REPLY, SMALL_TALK_REPLY
+from .overview import Overview
+from .prompts import BLOCKED_REPLY, ONE_STEP_PROMPT, SMALL_TALK_REPLY
 from .retrieval import Retriever
-from .router import Router
+from .router import Router, name_lines
 from .similar import SimilarQuestions
 from .stages import NAMES, describe, show_path
 from .state import ChatState, Outcome, Part, PartState, position, show, working_on
@@ -58,7 +70,7 @@ SQL_OUTCOMES: dict[str, Outcome] = {
     "answered": "answered", "refused": "refused", "unanswerable": "not_found", "failed": "failed",
 }
 # The outcome of several parts is the first of these that one of them has.
-OUTCOME_ORDER: list[Outcome] = ["answered", "refused", "not_found", "failed", "small_talk"]
+OUTCOME_ORDER: list[Outcome] = ["answered", "clarify", "refused", "not_found", "failed", "small_talk"]
 BuildLLM = Callable[..., GatewayChat]
 Step = Callable[[Any], Awaitable[dict[str, Any]]]
 
@@ -87,7 +99,7 @@ def make_parts(topics: list[Part]) -> list[Part]:
         if topic.match:
             groups.append([topic])
             continue
-        if topic.place == "orders" and orders and len(orders) < sql_agent_settings.MAX_PARTS:
+        if topic.place == "orders" and orders and len(orders) < sql_agent_settings.MAX_LOOKUPS:
             orders.append(topic)
             continue
         groups.append([topic])
@@ -143,54 +155,45 @@ def build_part_graph(
         trace().add_sql(result)
         return {
             "reply": result.answer, "outcome": SQL_OUTCOMES[result.status], "database": result.parts,
-            "shortcut": result.shortcut,
+            "shortcut": result.shortcut, "reuse": result.reuse,
         }
 
     async def remember(state: PartState) -> dict[str, Any]:
         show("remember")
-        reply, found = await remembering.answer(state["message"], state["memory"])
+        recent = await services.recent_messages(
+            state["username"], state["role"], state.get("customer_id"), state.get("conversation_id"))
+        reply, found = await remembering.answer(state["message"], [Said(**m) for m in recent])
         return {"reply": reply, "outcome": "answered" if found else "not_found"}
-
-    async def login(state: PartState) -> dict[str, Any]:
-        return {"reply": check_login(state["message"], state["role"], state.get("customer_id")),
-                "outcome": "answered"}
 
     async def small_talk(state: PartState) -> dict[str, Any]:
         return {"reply": SMALL_TALK_REPLY, "outcome": "small_talk"}
 
+    async def ask_back(state: PartState) -> dict[str, Any]:
+        return {"reply": state["ask"], "outcome": "clarify"}
+
     agent = DocumentAgent(retriever, build_llm)
     graph = StateGraph(PartState)
     for step in (
-        orders, remember, login, small_talk, agent.reuse_sources, agent.retrieve, agent.verify_sources, agent.rewrite,
+        orders, remember, small_talk, ask_back, agent.compare, agent.retrieve, agent.rewrite,
         agent.write_answer, agent.verify_answer, agent.give_up,
     ):
         graph.add_node(step.__name__, timed(step.__name__, step))
 
     def start(state: PartState) -> str:
         if state["place"] == "documents" and state.get("match"):
-            return "reuse_sources"
+            return "compare"
         return {"orders": "orders", "documents": "retrieve", "memory": "remember",
-                "login": "login", "other": "small_talk"}[state["place"]]
+                "other": "small_talk", "clarify": "ask_back"}[state["place"]]
 
     graph.add_conditional_edges(
-        START, start, ["orders", "reuse_sources", "retrieve", "remember", "login", "small_talk"])
-    graph.add_conditional_edges("reuse_sources", agent.after_reuse, ["write_answer", "retrieve"])
-    for last in ("orders", "remember", "login", "small_talk", "give_up"):
+        START, start, ["orders", "compare", "retrieve", "remember", "small_talk", "ask_back"])
+    graph.add_conditional_edges("compare", agent.after_compare, ["retrieve", END])
+    for last in ("orders", "remember", "small_talk", "ask_back", "give_up"):
         graph.add_edge(last, END)
-    graph.add_edge("retrieve", "verify_sources")
-    graph.add_conditional_edges(
-        "verify_sources", agent.after_sources,
-        ["write_answer", "rewrite", "give_up"]
-    )
-    graph.add_conditional_edges(
-        "rewrite", agent.after_rewrite, ["verify_sources", "write_answer", "give_up"]
-    )
-    graph.add_conditional_edges(
-        "write_answer", agent.after_answer("verify_answer"), ["verify_answer", "retrieve", END]
-    )
-    graph.add_conditional_edges(
-        "verify_answer", agent.after_answer("write_answer"), ["write_answer", "retrieve", END]
-    )
+    graph.add_conditional_edges("retrieve", agent.after_retrieve, ["write_answer", "rewrite"])
+    graph.add_conditional_edges("rewrite", agent.after_rewrite, ["write_answer", "give_up"])
+    graph.add_conditional_edges("write_answer", agent.after_write, ["verify_answer", "rewrite", END])
+    graph.add_edge("verify_answer", END)
     return graph.compile()
 
 
@@ -199,7 +202,11 @@ def build_graph(
     build_llm: BuildLLM,
 ) -> CompiledStateGraph:
     part_graph = build_part_graph(services, retriever, remembering, build_llm)
-    router = Router(build_llm, NameList(services))
+    overview = Overview.of(services)
+    names = NameList(services)
+    router = Router(build_llm, names, overview)
+    input_agent = InputAgent(build_llm, services, names, overview)
+    one_step = OneStep(build_llm)
     combiner = Combiner(build_llm)
 
     async def guard(state: ChatState) -> dict[str, Any]:
@@ -218,35 +225,62 @@ def build_graph(
         return update if safe else {**update, "reply": BLOCKED_REPLY, "outcome": "blocked"}
 
     async def understand(state: ChatState) -> dict[str, Any]:
-        return {"topics": await remembering.understand(state["message"], state["memory"])}
+        message = state["message"]
+        if settings.INPUT_FLOW == "one_step":
+            return {"topics": [], "parts": await understand_in_one_step(state)}
+        result = await input_agent(Asker(
+            message=message, role=state["role"], customer_id=state.get("customer_id"),
+            username=state["username"], conversation_id=state.get("conversation_id"), memory=state["memory"]))
+        if not result.queries:  # it didn't submit: the router takes the message as it is
+            return {"topics": [Question(question=message, heading="")]}
+        # A clarify without a question to ask isn't one: the router places it like any request.
+        parts = [Part(question=q.query, heading="", provider="input agent", ask=q.ask.strip(),
+                      place="other" if q.route == "clarify" and not q.ask.strip() else to_place(q.route))
+                 for q in result.queries]
+        return {"topics": [], "parts": parts}
 
-    async def choose_place(topic: Topic, state: ChatState) -> Part:
-        if topic.source == "what was said":
-            return Part(question=topic.question, heading=topic.heading, place="memory")
-        if topic.source == "their login" or (topic.source == "the user" and says_who(topic.question)):
-            return Part(question=topic.question, heading=topic.heading, place="login")
-        part, sure = await route(topic.question, topic.heading, state)
-        if topic.source == "the user" and not (sure and part.place != "other"):
-            # Company data never comes from the memory: "my orders" must be looked up again, an
-            # earlier answer may be old.
-            return part.model_copy(update={"place": "memory", "match": None})
-        return part
+    async def understand_in_one_step(state: ChatState) -> list[Part]:
+        """A short reply to the assistant's question is filled in by code (handshake.py). Anything else:
+        one LLM call, with the open question and the names in the message. A question it marks
+        incomplete goes back to the user; the router places the others (place "other" until then)."""
+        message, memory = state["message"], state["memory"]
+        asked = memory.turns[-1].asked if memory.turns else []
+        try:
+            known = await names.get()
+        except ServiceError:
+            known = None  # without the names: the model reads the reply
+        if asked and known and (filled := fill_reply(message, asked, known, state["role"])):
+            track("handshake", "INFO", "the reply filled in the unfinished request, without a model call")
+            return [Part(question=filled, heading="", place="other", provider="handshake")]
+        found = known.find(message, FOR_CUSTOMERS if state["role"] == "customer" else FOR_STAFF) if known else {}
+        given = name_lines(found)
+        if asked:
+            given = ONE_STEP_PROMPT.texts["asked"].format(items="".join(
+                ONE_STEP_PROMPT.texts["asked_item"].format(query=a.query, ask=a.ask) for a in asked)) + given
+        return [Part(question=t.question, heading=t.heading, place="other", provider="one step")
+                if t.complete or not t.ask.strip() else
+                Part(question=t.question, heading=t.heading, place="clarify", ask=t.ask.strip(),
+                     asks_for=t.asks_for, provider="one step")
+                for t in await one_step(message, memory, given)]
 
-    async def route(question: str, heading: str, state: ChatState) -> tuple[Part, bool]:
-        """(the part with its place, whether the router was sure)."""
+    async def choose_place(question: Question, state: ChatState) -> Part:
+        """The router alone chooses the place. A similar earlier question is looked for at the same
+        time, to save time, but only used if it is from that place: documents or the database."""
         choice, match = await asyncio.gather(
-            router.route(question, state["role"]), similar.find(question, state["role"]))
-        if match and choice.sure and match.place != choice.place:
+            router.route(question.question, state["role"]), similar.find(question.question, state["role"]))
+        if match and match.place != choice.place:
             match = None  # similar words, but about something else
             track("similar question", "INFO", "not used: the router chose another place")
-        return Part(question=question, heading=heading, place=match.place if match else choice.place,
-                    match=match, probability=choice.probability, provider=choice.provider), choice.sure
+        return Part(question=question.question, heading=question.heading, place=choice.place,
+                    match=match, probability=choice.probability, provider=choice.provider)
 
     async def choose_places(state: ChatState) -> dict[str, Any]:
+        if state.get("parts"):  # the input agent's queries: the router places the ones it was measured on
+            return {"parts": make_parts([
+                p if p.place in ("memory", "clarify")
+                else await choose_place(Question(question=p.question, heading=p.heading), state)
+                for p in state["parts"]])}
         parts = make_parts([await choose_place(topic, state) for topic in state["topics"]])
-        if len(parts) == 1 and state["memory"].empty:
-            # Nothing to fill in and nothing to split: the user's own words are best.
-            parts = [parts[0].model_copy(update={"question": state["message"]})]
         return {"parts": parts}
 
     async def answer_part(state: ChatState, part: Part) -> tuple[Part, PartState]:
@@ -255,18 +289,13 @@ def build_graph(
             with stage(NAMES[part.place], **position()) as line:
                 answer = await part_graph.ainvoke({
                     "message": part.question, "place": part.place, "role": state["role"],
-                    "customer_id": state.get("customer_id"), "memory": state["memory"],
-                    "match": part.match})
+                    "customer_id": state.get("customer_id"), "username": state["username"],
+                    "conversation_id": state.get("conversation_id"), "memory": state["memory"],
+                    "match": part.match, "ask": part.ask})
                 describe(line, part, answer)
             return answer
 
-        answer = await run(part)
-        if part.place == "memory" and answer["outcome"] == "not_found":
-            # It may have been a question for the documents or the database after all.
-            other, _ = await route(part.question, part.heading, state)
-            if other.place != "other":
-                return other, await run(other)
-        return part, answer
+        return part, await run(part)  # never sent on to another place
 
     async def answer_parts(state: ChatState) -> dict[str, Any]:
         parts, answers = list(state["parts"]), []
@@ -281,7 +310,8 @@ def build_graph(
                     log.error("%s: %r", e, e.__cause__)  # the other parts can still be answered
                     answer = {"reply": f"{e.service} is unavailable, please try again later.",
                               "outcome": "failed"}
-            parts[i - 1] = parts[i - 1].model_copy(update={"shortcut": answer.get("shortcut")})
+            parts[i - 1] = parts[i - 1].model_copy(update={
+                "shortcut": answer.get("shortcut"), "reuse": answer.get("reuse")})
             for name, ms in answer.get("timings_ms", {}).items():
                 timings[name] = timings.get(name, 0) + ms
             answers.append(answer)

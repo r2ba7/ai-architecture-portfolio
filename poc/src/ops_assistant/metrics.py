@@ -39,7 +39,7 @@ COST = Counter("assistant_llm_cost_usd", "As if hosted", ["provider"])
 
 # These start at 0, or Prometheus misses the first one: alerts look at them.
 for _role in ("admin", "employee", "customer"):
-    for _outcome in ("answered", "not_found", "blocked", "small_talk", "refused", "failed"):
+    for _outcome in ("answered", "clarify", "not_found", "blocked", "small_talk", "refused", "failed"):
         ANSWERS.labels(_outcome, _role)
 for _provider in ("qwen", "openrouter"):
     for _kind in TOKEN_KINDS:

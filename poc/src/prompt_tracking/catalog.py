@@ -6,14 +6,15 @@ database errors), document passages, and the fixed replies that go to the user w
 
 import json
 
-from chat.document_agent import ANSWER, REWRITE, VERIFY_ANSWER, VERIFY_SOURCES
-from chat.memory import MEMORY_ANSWER, SUMMARIZE, UNDERSTAND
-from chat.prompts import ROUTE_PROMPT
+from chat.document_agent import ANSWER, REWRITE, VERIFY_ANSWER
+from chat.one_step import ONE_STEP
+from chat.memory import CLARIFY, CONVERSATION_ANSWER, REWRITE_MESSAGE, SPLIT, SUMMARIZE
+from chat.prompts import COMBINE_PROMPT, INPUT_AGENT_PROMPT, ROUTE_PROMPT, SAME_ANSWER_PROMPT
 from ingestion.description import DESCRIBE
 from judge.prompts import CAUSE, SCORE
 from models import settings as model_settings
 from models.scope import scope_request
-from sql_agent.prompts import AGENT, MORE_TABLES, PLAN, REVIEW, REVIEW_REFUSAL, SCOPE, TAKEOVER
+from sql_agent.prompts import AGENT, MORE_TABLES, PLAN, REVIEW, REVIEW_REFUSAL, SAME_QUERY, SCOPE, TAKEOVER
 
 from .prompt import Prompt
 
@@ -25,9 +26,9 @@ EMBEDDING_QUERY = Prompt(
     user=model_settings.EMBEDDING_QUERY_PREFIX + "{question}")
 
 PROMPTS = (
-    UNDERSTAND, ROUTE_PROMPT, MEMORY_ANSWER, SUMMARIZE,
-    VERIFY_SOURCES, REWRITE, ANSWER, VERIFY_ANSWER,
-    SCOPE, PLAN, MORE_TABLES, AGENT, TAKEOVER, REVIEW, REVIEW_REFUSAL,
+    INPUT_AGENT_PROMPT, ONE_STEP, REWRITE_MESSAGE, SPLIT, ROUTE_PROMPT, CLARIFY, CONVERSATION_ANSWER, SUMMARIZE,
+    SAME_ANSWER_PROMPT, COMBINE_PROMPT, REWRITE, ANSWER, VERIFY_ANSWER,
+    SCOPE, SAME_QUERY, PLAN, MORE_TABLES, AGENT, TAKEOVER, REVIEW, REVIEW_REFUSAL,
     DESCRIBE, SCORE, CAUSE, DECISION_SCOPE, EMBEDDING_QUERY,
 )
 if len({p.id for p in PROMPTS}) != len(PROMPTS):

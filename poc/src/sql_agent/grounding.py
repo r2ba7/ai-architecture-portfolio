@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 
 NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
 LIST_MARKER = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 SCALES = {"thousand": 1e3, "k": 1e3, "million": 1e6, "m": 1e6, "billion": 1e9}
 
@@ -54,7 +55,7 @@ def ungrounded_numbers(answer: str, successes: list["Attempt"], question: str = 
         token = match.group().rstrip(",")
         value = float(token.replace(",", ""))
         decimals = len(token.split(".")[1]) if "." in token else 0
-        tolerance = 0.5 * 10**-decimals + 1e-9
+        tolerance = 0.5 * 10**-decimals + 1e-6  # 2.905 may be written as 2.91
         rest = text[match.end():].lstrip()
         word = re.match(r"[A-Za-z]+", rest)
         if word and (token, word.group().lower()) in asked:
@@ -67,3 +68,15 @@ def ungrounded_numbers(answer: str, successes: list["Attempt"], question: str = 
         if not found and token not in missing:
             missing.append(token)
     return missing
+
+
+def without_ungrounded(answer: str, successes: list["Attempt"], question: str = "") -> str:
+    """The answer without the sentences and list items whose numbers no query explains. Empty if no
+    confirmed number is left."""
+    lines = []
+    for line in answer.splitlines():
+        kept = [s for s in SENTENCE_END.split(line) if not ungrounded_numbers(s, successes, question)]
+        if kept or not line.strip():
+            lines.append(" ".join(kept))
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return text if NUMBER.search(LIST_MARKER.sub("", text)) else ""

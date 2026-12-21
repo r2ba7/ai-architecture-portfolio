@@ -86,10 +86,15 @@ class Asker(BaseModel):
 
 class ChatIn(Asker):
     message: str = Field(min_length=1, max_length=4000)
+    # Also from the login token: the conversation step reads this user's latest messages.
+    username: str = Field(min_length=1, max_length=100)
+    conversation_id: UUID | None = None  # None: a new conversation
     memory: Memory = Memory()
 
     def state(self) -> ChatState:
         return ChatState(message=self.message, role=self.role, customer_id=self.customer_id,
+                         username=self.username,
+                         conversation_id=str(self.conversation_id) if self.conversation_id else None,
                          memory=self.memory)
 
 
@@ -280,6 +285,7 @@ async def health(request: Request) -> dict:
         "guard_service": lambda: services.health(settings.GUARD_URL),
         "llm_gateway": lambda: services.health(settings.GATEWAY_URL),
         "sql_agent": lambda: services.health(settings.SQL_AGENT_URL),
+        "ingestion_service": lambda: services.health(settings.INGESTION_URL),  # the overview
         "embedding_service": lambda: services.health(settings.EMBEDDING_URL),
         "reranker_service": lambda: services.health(settings.RERANKER_URL),
         "vector_db": vector_db,

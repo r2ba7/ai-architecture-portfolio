@@ -22,6 +22,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from sql_agent.schemas import FoundName
+
 from . import settings
 from .clients import Services
 
@@ -50,6 +52,8 @@ def fold(text: str) -> str:
 
 class Names:
     def __init__(self, names: dict[str, list[str]]) -> None:
+        # As the database spells them.
+        self._written = {fold(" ".join(n.split())): " ".join(n.split()) for all_of in names.values() for n in all_of}
         self._kinds = {fold(" ".join(n.split())): kind for kind, all_of in names.items() for n in all_of}
         # The longest first, so a full name goes as a whole.
         options = "|".join(
@@ -57,27 +61,36 @@ class Names:
         self._known = re.compile(rf"(?<!\w)(?:{options})(?!\w)") if options else None
         self._codes = {fold(n) for n in names.get("customer", []) if CODE.fullmatch(n)}
 
+    def _names(self, text: str) -> list[tuple[re.Match, str]]:
+        """(match, name) for every name in the text. Some are also words: the code QUICK, the customer
+        IT, the employee King. Those count only as written in the database: in capitals, or with a
+        capital first letter for a person."""
+        found = []
+        for match in self._known.finditer(fold(text)) if self._known else ():
+            name, written = " ".join(match[0].split()), " ".join(text[match.start():match.end()].split())
+            in_capitals = name in self._codes or self._written[name].isupper()
+            if (in_capitals and written != self._written[name]) or (
+                    self._kinds[name] == "person" and not written[0].isupper()):
+                continue
+            found.append((match, name))
+        return found
+
     def find(self, text: str, kinds: frozenset[str]) -> dict[str, str]:
         """The names of these kinds in the text, as written there, and what each one is."""
-        found: dict[str, str] = {}
-        for match in self._known.finditer(fold(text)) if self._known else ():
-            name = " ".join(match[0].split())
-            kind, written = self._kinds[name], text[match.start():match.end()]
-            # Some are also words: the code QUICK, the employee King.
-            is_word = (name in self._codes and not CODE.fullmatch(written)) or (
-                kind == "person" and not written[0].isupper())
-            if kind in kinds and not is_word:
-                found[" ".join(written.split())] = kind
-        return found
+        return {" ".join(text[m.start():m.end()].split()): self._kinds[name]
+                for m, name in self._names(text) if self._kinds[name] in kinds}
+
+    def values(self, text: str) -> list[FoundName]:
+        """Every name that hide() takes out, in the spelling of the database."""
+        return [FoundName(kind=self._kinds[n], value=self._written[n]) for _, n in self._names(text)]
 
     def hide(self, text: str) -> str:
         """Replace known names, mail addresses and numbers."""
         text = EMAIL.sub("[email]", text)
         if self._known:
             parts, end = [], 0
-            for found in self._known.finditer(fold(text)):
-                kind = self._kinds[" ".join(found[0].split())]
-                parts += [text[end:found.start()], f"[{kind}]"]
+            for found, name in self._names(text):
+                parts += [text[end:found.start()], f"[{self._kinds[name]}]"]
                 end = found.end()
             text = "".join(parts) + text[end:]
         return NUMBER.sub(lambda m: "[year]" if YEAR.fullmatch(m[0]) else "[number]", text)
@@ -124,6 +137,13 @@ def _compared_with_id(literal: exp.Literal) -> bool:
     comparison = literal.find_ancestor(exp.Predicate)
     return comparison is not None and any(
         c.name.endswith("_id") for c in comparison.find_all(exp.Column))
+
+
+def years_and_numbers(text: str) -> tuple[list[int], list[str]]:
+    """What hide() replaces by [year] and [number], in order."""
+    found = NUMBER.findall(EMAIL.sub("", text))
+    return ([int(n) for n in found if YEAR.fullmatch(n)],
+            [n.replace(",", "") for n in found if not YEAR.fullmatch(n)])
 
 
 class NameList:

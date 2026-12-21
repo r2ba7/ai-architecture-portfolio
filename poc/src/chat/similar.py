@@ -1,22 +1,28 @@
 """Questions answered before, from every user, to answer a similar one with less work.
 
-What is reused is the way to the answer, never the answer itself: the queries for the SQL agent to
-adjust, or the document sections that held the answer. So "top 100 orders" can use "top 5 orders",
-and the result is always fresh and checked again.
+find():  embeddings pick the closest questions, the cross-encoder the best one. The agent that gets it
+         then decides how alike the two are (sql_agent/reuse.py):
 
-find():  embeddings pick the closest questions, the cross-encoder confirms the best one.
+             database    the queries are reused, never the result. Same: code puts in the new names,
+                         numbers and years. Close: the LLM edits them.
+             documents   same: the saved answer is given again, if this user may read every document
+                         it cites and none of them changed. Close: a new answer from the same sections.
+
 Stored:  only checked answers (for a whole analysis, see _learn_queries), and without names, codes
          and numbers (names.py), so nobody sees who or what another user asked about. A new question
          is compared the same way, which also finds more. A thumbs down takes a turn out again.
 
 Who can be helped by a question:
     level "all"    asked by a customer: everyone
-    level "staff"  asked by an employee or admin: employees and admins
+                   asked by an employee or admin, about the database: everyone too, if its queries
+                   only use tables that customers may read (sql_agent/tables.py)
+    level "staff"  everything else asked by an employee or admin: employees and admins
 Rows and documents are still decided by the rights of the user who asks now.
 """
 
 import asyncio
 import logging
+import re
 import uuid
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
@@ -27,12 +33,13 @@ from qdrant_client import AsyncQdrantClient, models
 from sqlglot import exp
 
 from monitoring.track import stage
-from sql_agent import settings as sql_agent_settings
+from sql_agent.fill import fixed_words
 from sql_agent.schemas import Example, ExampleQuery, PartReport
+from sql_agent.tables import CUSTOMER_TABLES
 
 from . import settings
 from .clients import ServiceError, Services
-from .names import NameList, Names
+from .names import NameList, Names, fold, years_and_numbers
 from .trace import trace
 
 if TYPE_CHECKING:
@@ -44,11 +51,11 @@ INDEXES = {
     "level": models.PayloadSchemaType.KEYWORD, "usable": models.PayloadSchemaType.BOOL,
     "conversation_id": models.PayloadSchemaType.KEYWORD, "turn": models.PayloadSchemaType.INTEGER,
 }
-MAX_QUERIES_PER_PART = 3  # the last ones; earlier ones were often tries
-MAX_QUERIES = 8  # of a whole analysis
+MAX_QUERIES = 3  # the last ones; earlier ones were often tries. More if the question was planned to need more
 
 
 class SectionRef(BaseModel):
+    number: int = 0  # as cited in the answer
     document_id: str
     version: int
     node_id: str
@@ -62,13 +69,24 @@ class Answered(BaseModel):
     tables: list[str] = []
     queries: list[ExampleQuery] = []
     sections: list[SectionRef] = []
+    answer: str = ""  # documents; only kept if the question names nobody and has no number
+    # What was taken out of the question; an ID stays hidden as "". Filled in by without_names.
+    years: list[int] = []
+    numbers: list[str] = []
+    # This answer was one given before: a thumbs down then counts for that one too.
+    copy_of: str | None = None
 
 
 class Match(BaseModel):
+    id: str
     place: Literal["orders", "documents"]
     score: float  # of the cross-encoder
     example: Example | None = None  # orders
     sections: list[SectionRef] = []  # documents
+    question: str = ""  # documents: the earlier one
+    answer: str = ""  # documents: may be given again, unless the two questions aren't the same
+    identical: bool = False  # the same words as the new question
+    by_customer: bool = False
 
 
 def learn(parts: "list[Part]", answers: "list[PartState]") -> list[Answered]:
@@ -76,38 +94,33 @@ def learn(parts: "list[Part]", answers: "list[PartState]") -> list[Answered]:
     learned: list[Answered] = []
     for part, answer in zip(parts, answers):
         if part.place == "documents" and answer["outcome"] == "answered":
+            again = part.match if answer.get("reuse") == "same" else None
             learned.append(Answered(
-                question=part.question, place="documents",
-                sections=[SectionRef(document_id=s.node.document_id, version=s.node.version,
+                question=part.question, place="documents", copy_of=again.id if again else None,
+                # An answer that leaves something open shouldn't be given to others.
+                answer="" if answer.get("missing") else answer["reply"],
+                sections=[SectionRef(number=s.number, document_id=s.node.document_id, version=s.node.version,
                                      node_id=s.node.id) for s in answer["sources"]]))
         elif part.place == "orders":
-            learned += _learn_queries(part, answer.get("database", []))
+            new = _learn_queries(part, answer.get("database", []))
+            if part.match and answer.get("reuse") == "same" and answer.get("shortcut") == "used":
+                new = [a.model_copy(update={"copy_of": part.match.id}) for a in new]
+            learned += new
     return learned
 
 
 def _learn_queries(part: "Part", reports: list[PartReport]) -> list[Answered]:
-    answered = [(r, _queries(r)) for r in reports if r.status == "answered"]
-    answered = [(r, queries) for r, queries in answered if queries]
-    # The parts the SQL agent planned are questions of their own.
-    learned = [Answered(question=part.question if len(reports) == 1 else r.question, place="orders",
-                        tables=_tables(queries), queries=queries)
-               for r, queries in answered if r.verdict == "approved"]
-    if len(reports) > 1 and part.topics == 1 and len(answered) == len(reports):
-        # One question that needed several, like a full analysis: remember it as a whole too. Here a
-        # part without a verdict is enough (a rejected one is never "answered"): one missing check
-        # would lose them all, and the new answer is checked again.
-        queries = [q for _, part_queries in answered for q in part_queries]
-        tables = _tables(queries)
-        if len(queries) <= MAX_QUERIES and len(tables) <= sql_agent_settings.MAX_TABLES:
-            learned.append(Answered(
-                question=part.question, place="orders", tables=tables, queries=queries))
-    return learned
+    """Reports of refused topics have nothing to learn, and no queries."""
+    answered = [(r, _queries(r)) for r in reports if r.status == "answered" and r.verdict == "approved"]
+    return [Answered(question=part.question if len(reports) == 1 else r.question, place="orders",
+                     tables=_tables(queries), queries=queries)
+            for r, queries in answered if queries]
 
 
 def _queries(report: PartReport) -> list[ExampleQuery]:
     worked = [q for q in report.queries if q.written]
     worked = [q for q in worked if q.row_count] or worked  # an empty result was often a wrong try
-    return [ExampleQuery(purpose=q.purpose, sql=q.written) for q in worked[-MAX_QUERIES_PER_PART:]]
+    return [ExampleQuery(purpose=q.purpose, sql=q.written) for q in worked[-max(MAX_QUERIES, len(report.lookups)):]]
 
 
 def _tables(queries: list[ExampleQuery]) -> list[str]:
@@ -155,8 +168,10 @@ class SimilarQuestions:
             return match
 
     async def _find(self, question: str, role: str) -> Match | None:
-        wanted = (await self.names.get()).hide(question)
-        allowed = [models.FieldCondition(key="usable", match=models.MatchValue(value=True))]
+        names = await self.names.get()
+        wanted = names.hide(question)
+        allowed = [models.FieldCondition(key="usable", match=models.MatchValue(value=True)),
+                   models.IsEmptyCondition(is_empty=models.PayloadField(key="copy_of"))]
         if role == "customer":
             allowed.append(models.FieldCondition(key="level", match=models.MatchValue(value="all")))
         points = (await self.qdrant.query_points(
@@ -167,7 +182,9 @@ class SimilarQuestions:
             return None
         ranked = await self.services.rerank(wanted, [p.payload["question"] for p in points])
         best, score = ranked[0]
-        return _match(points[best].payload, score) if score >= settings.SIMILAR_MIN_SCORE else None
+        if score < settings.SIMILAR_MIN_SCORE:
+            return None
+        return _match(points[best], score, question, names)
 
     # --- remember ---
 
@@ -183,7 +200,7 @@ class SimilarQuestions:
                 id=str(uuid.uuid5(conversation_id, f"{turn}:{i}")), vector=vector,
                 payload={
                     "conversation_id": str(conversation_id), "turn": turn, "usable": True,
-                    "level": "all" if role == "customer" else "staff",
+                    "level": _level(role, a),
                     "by_customer": role == "customer", **a.model_dump(mode="json")})
             for i, (a, vector) in enumerate(zip(answered, vectors))
         ]
@@ -191,9 +208,21 @@ class SimilarQuestions:
             await self._write(self.qdrant.upsert(self.collection, points, wait=True))
 
     async def set_usable(self, conversation_id: UUID, turn: int, usable: bool) -> None:
-        """After a thumbs up or down."""
+        """After a thumbs up or down. A thumbs down on an answer that was reused also takes out the
+        question it came from; a thumbs up doesn't bring that back, it may have been rated by others."""
+        if not usable and (reused := await self._reused(conversation_id, turn)):
+            await self._write(self.qdrant.set_payload(
+                self.collection, {"usable": False}, points=reused, wait=True))
         await self._write(self.qdrant.set_payload(
             self.collection, {"usable": usable}, points=_points_of(conversation_id, turn), wait=True))
+
+    async def _reused(self, conversation_id: UUID, turn: int) -> list[str]:
+        try:
+            points, _ = await self.qdrant.scroll(
+                self.collection, scroll_filter=_points_of(conversation_id, turn), with_payload=["copy_of"])
+        except Exception as e:  # the client raises several unrelated exception types
+            raise ServiceError("Vector DB", e) from e
+        return [p.payload["copy_of"] for p in points if p.payload.get("copy_of")]
 
     async def forget(self, conversation_id: UUID) -> None:
         await self._write(self.qdrant.delete(
@@ -206,6 +235,27 @@ class SimilarQuestions:
             await request
         except Exception as e:  # the client raises several unrelated exception types
             raise ServiceError("Vector DB", e) from e
+
+
+USER, COMPANY = re.compile(r"\b(i|me|my|mine|myself)\b", re.I), re.compile(r"\b(you|your|yours|company)\b", re.I)
+
+
+def same_side(one: str, other: str) -> bool:
+    """Not "my part" in one question and "your part" in the other: the LLM hardly sees that."""
+
+    def sides(text: str) -> set[str]:
+        return {name for name, words in (("user", USER), ("company", COMPANY)) if words.search(text)}
+
+    a, b = sides(one), sides(other)
+    return not a or not b or bool(a & b)
+
+
+def _level(role: str, answered: Answered) -> Literal["all", "staff"]:
+    """The tables are read from the queries here, not taken from the caller. No query, no table or
+    one that is unknown: staff only."""
+    tables = set(_tables(answered.queries))
+    for_customers = answered.place == "orders" and tables and tables <= set(CUSTOMER_TABLES)
+    return "all" if role == "customer" or for_customers else "staff"
 
 
 def _points_of(conversation_id: UUID, turn: int | None = None) -> models.Filter:
@@ -229,15 +279,34 @@ def without_names(answered: Answered, names: Names) -> Answered | None:
     def clean(text: str) -> str:
         return names.hide_words(names.hide(text), words)
 
+    hidden_question = clean(answered.question)
+    years, numbers = years_and_numbers(answered.question)
     return answered.model_copy(update={
-        "question": clean(answered.question),
+        "question": hidden_question,
+        "answer": answered.answer if hidden_question == answered.question else "",
+        "years": years, "numbers": [n if n in _numbers_in(queries) else "" for n in numbers],
         "queries": [ExampleQuery(purpose=clean(purpose), sql=sql) for purpose, sql in queries]})
 
 
-def _match(payload: dict, score: float) -> Match:
-    found = Answered.model_validate(payload)
+def _numbers_in(queries: list[tuple[str, str]]) -> set[str]:
+    """The numbers that are still in the cleaned queries: limits and amounts, not IDs."""
+    return {n.this for _, sql in queries for n in sqlglot.parse_one(sql, read="postgres").find_all(exp.Literal)
+            if not n.is_string}
+
+
+def _match(point: models.ScoredPoint, score: float, question: str, names: Names) -> Match:
+    found, by_customer = Answered.model_validate(point.payload), point.payload["by_customer"]
+    hidden = names.hide(question)
+    identical = fold(hidden).strip(" ?.!") == fold(found.question).strip(" ?.!")
     if found.place == "documents":
-        return Match(place="documents", score=score, sections=found.sections)
-    return Match(place="orders", score=score, example=Example(
-        question=found.question, by_customer=payload["by_customer"], tables=found.tables,
-        queries=found.queries))
+        # A name or number in the new question is a condition the saved answer knows nothing about.
+        same = (hidden == question and fixed_words(question) == fixed_words(found.question)
+                and same_side(question, found.question))
+        return Match(id=str(point.id), place="documents", score=score, sections=found.sections,
+                     question=found.question, answer=found.answer if same else "", identical=identical,
+                     by_customer=by_customer)
+    years, numbers = years_and_numbers(question)
+    return Match(id=str(point.id), place="orders", score=score, by_customer=by_customer, example=Example(
+        question=found.question, years=found.years, numbers=found.numbers, names=names.values(question),
+        new_years=years, new_numbers=numbers, identical=identical, by_customer=by_customer,
+        tables=found.tables, queries=found.queries))

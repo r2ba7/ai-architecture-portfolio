@@ -27,6 +27,7 @@ from chat.clients import Services
 from chat.graph import llm_builder
 from chat.names import NameList
 from chat.prompts import ROUTE_PROMPT
+from chat.overview import Overview
 from chat.router import Router
 from models import settings
 from models.openrouter import provider as openrouter
@@ -98,7 +99,7 @@ async def check_routers(compare_fallback: bool) -> list[bool]:
     async with httpx.AsyncClient(timeout=60) as http:
         names = NameList(Services(http))
         await names.get()  # stop here if the SQL agent is off: without names the score is another one
-        results = [await check_router(settings.QWEN_MODEL_NAME, Router(llm_builder(http), names), q)
+        results = [await check_router(settings.QWEN_MODEL_NAME, Router(llm_builder(http), names, Overview.of(Services(http))), q)
                    for q in ROUTES]
         if compare_fallback:
             def fallback_llm(max_tokens: int, temperature: float) -> GatewayChat:
@@ -106,7 +107,7 @@ async def check_routers(compare_fallback: bool) -> list[bool]:
                     base_url=settings.OPENROUTER_URL, api_key=settings.OPENROUTER_API_KEY,
                     model=openrouter.MODEL, temperature=temperature, max_tokens=max_tokens,
                     http_async_client=http, include_response_headers=True)
-            results += [await check_router(openrouter.MODEL, Router(fallback_llm, names), q) for q in ROUTES]
+            results += [await check_router(openrouter.MODEL, Router(fallback_llm, names, Overview.of(Services(http))), q) for q in ROUTES]
     return results
 
 

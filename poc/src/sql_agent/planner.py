@@ -1,8 +1,8 @@
 """What happens to a question before the agent starts.
 
     about_others for customers only, before the plan: does it ask about other customers?
-    plan         question + names and purpose of every table -> 1 to MAX_PARTS small questions,
-                 each with its candidate tables
+    plan         question + names and purpose of every table -> what to look up, at most
+                 MAX_LOOKUPS things, and the candidate tables
     more_tables  the same choice again, for a table the agent turned out to miss
 
 Each LLM call has a context of its own, so the agent never sees the tables that were not
@@ -22,37 +22,32 @@ from prompt_tracking.prompt import Prompt
 
 from . import prompts, settings
 from .graph import RunContext, invoke
-from .tools import Part, choose_tables, judge_scope, make_plan
+from .tools import choose_tables, judge_scope, make_plan
 
 log = logging.getLogger("sql_agent")
 
 
 class Plan(BaseModel):
-    parts: list[Part]
+    lookups: list[str] = []  # empty for a simple question: the user's own words say it best
+    tables: list[str] = []
 
 
 class Choice(BaseModel):
     tables: list[str]
 
 
-async def plan(run: RunContext, config: RunnableConfig) -> list[Part]:
-    """Split the question and choose tables. If that fails, the agent gets the whole question
-    without tables and has to ask for them."""
+async def plan(run: RunContext, config: RunnableConfig) -> Plan:
+    """What to look up, and where. If that fails, the agent gets the question without tables and has
+    to ask for them."""
     run.on_stage("explore")
     args = await _fill_in(run, config, prompts.PLAN, make_plan, tables=run.work.list_tables(),
                           question=prompts.wrap_question(run.question))
     try:
-        parts = Plan.model_validate(args).parts[:settings.MAX_PARTS]
+        planned = Plan.model_validate(args)
     except ValidationError:
-        parts = []
-    parts = [p.model_copy(update={"tables": run.work.known(p.tables)})
-             for p in parts if p.question.strip()]
-    if len(parts) > 1:
-        return parts
-    # One part: the user's own words, not a rewritten version.
-    if parts:
-        return [parts[0].model_copy(update={"topic": "", "question": run.question})]
-    return [Part(topic="", question=run.question, tables=[])]
+        return Plan()
+    lookups = [" ".join(x.split()) for x in planned.lookups if x.strip()][:settings.MAX_LOOKUPS]
+    return Plan(lookups=lookups if len(lookups) > 1 else [], tables=run.work.known(planned.tables))
 
 
 async def about_others(run: RunContext, config: RunnableConfig) -> bool | None:

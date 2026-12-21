@@ -130,7 +130,7 @@ class Trace:
                 duration_ms=part.duration_ms,
                 input={"part": i, "question": part.question},
                 output=part.model_dump(
-                    mode="json", include={"tables", "status", "answer", "answered_by", "verdict", "feedback"})))
+                    mode="json", include={"lookups", "tables", "status", "answer", "answered_by", "verdict", "feedback"})))
             for query in part.queries:
                 self.steps.append(StepLog(
                     kind="sql_query", name="sql_query", started_ms=offset(query.started_at),

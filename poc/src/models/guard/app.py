@@ -1,6 +1,6 @@
 """Guard Service: security checks on text, before it reaches an LLM or the database.
 
-- POST /input: is this user message a prompt injection? (PIGuard)
+- POST /input: is this user message a prompt injection? (Horizon-Labs guard small, ONNX)
 - POST /sql:   is this generated SQL query malicious? (SQLQueryShield)
 
 Both are classifiers that can be wrong. They are an extra layer: SQL safety itself is
@@ -20,9 +20,9 @@ from pydantic import BaseModel, Field
 from monitoring.metrics import measure
 
 from .. import settings
-from .classifiers import Classifier, load_input_guard, load_sql_guard
+from .classifiers import Classifier, OnnxClassifier, load_input_guard, load_sql_guard
 
-state: dict[str, Classifier] = {}
+state: dict[str, Classifier | OnnxClassifier] = {}
 VERDICTS = Counter("guard_verdicts", "What the guards decided", ["guard", "verdict"])
 for _guard in ("input", "sql"):
     for _verdict in ("safe", "unsafe"):  # from 0, or Prometheus misses the first one
@@ -75,7 +75,7 @@ async def check_input(body: InputRequest) -> InputVerdict:
     safe = score < settings.GUARD_THRESHOLD
     VERDICTS.labels("input", "safe" if safe else "unsafe").inc()
     return InputVerdict(safe=safe, label="benign" if safe else "injection", score=score,
-                        model=settings.PIGUARD_MODEL_ID)
+                        model=settings.INPUT_GUARD_MODEL_ID)
 
 
 @app.post("/sql", response_model=SqlVerdict)
@@ -91,7 +91,7 @@ async def check_sql(body: SqlRequest) -> SqlVerdict:
 async def health() -> dict:
     if len(state) < 2:
         raise HTTPException(503, "Models not loaded")
-    return {"status": "ok", "models": [settings.PIGUARD_MODEL_ID, settings.SQL_GUARD_MODEL_ID],
+    return {"status": "ok", "models": [settings.INPUT_GUARD_MODEL_ID, settings.SQL_GUARD_MODEL_ID],
             "device": settings.GUARD_DEVICE}
 
 

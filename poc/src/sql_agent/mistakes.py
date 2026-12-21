@@ -5,6 +5,8 @@ and SUM(o.freight) come out far too high. The foreign keys tell which side of a 
 
 Discounts: unit_price * quantity of an order line is not what the customer paid.
 
+IDs: order_id * unit_price runs, but means nothing.
+
 Filters: leaving out discontinued products also leaves out what they sold in the past. And a small
 model sometimes limits the dates ("since 2022") though the question is about all of them.
 
@@ -57,6 +59,17 @@ def check_discount(query: str) -> None:
                 raise SqlRejected(
                     "The amount leaves out the discount. Use unit_price * quantity * (1 - discount). Only "
                     "if the question asks for amounts before discount, name the column gross_amount.")
+
+
+def check_ids(query: str) -> None:
+    """Raise SqlRejected if a query calculates with an ID, such as order_id * unit_price."""
+    for node in sqlglot.parse_one(query, read=DIALECT).find_all(exp.Mul, exp.Sum, exp.Avg):
+        operands = (node.left, node.right) if isinstance(node, exp.Mul) else (node.this,)
+        for operand in operands:
+            if isinstance(operand, exp.Column) and operand.name.lower().endswith("_id"):
+                raise SqlRejected(
+                    f"{operand.name} is only a number that identifies a row, so calculating with it gives "
+                    "nonsense. The amount of an order line is unit_price * quantity * (1 - discount).")
 
 
 def check_filters(query: str, question: str) -> None:

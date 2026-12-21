@@ -81,10 +81,14 @@ def line(event: dict) -> str:
     return json.dumps(event) + "\n"
 
 
-async def ask(message: str, remembered: dict[str, Any], user: User) -> AsyncIterator[dict[str, Any]]:
-    """Events of the Chat Service. The last one is always "done" or "error"."""
+async def ask(
+    message: str, remembered: dict[str, Any], user: User, conversation_id: UUID | None
+) -> AsyncIterator[dict[str, Any]]:
+    """Events of the Chat Service. The last one is always "done" or "error". The username and the
+    conversation are for the conversation step, which asks for the latest messages (internal.py)."""
     body = {"message": message, "role": user.role, "customer_id": user.customer_id,
-            "memory": remembered}
+            "username": user.username,
+            "conversation_id": str(conversation_id) if conversation_id else None, "memory": remembered}
     try:
         async with (
             httpx.AsyncClient(base_url=settings.chat_url, timeout=settings.chat_timeout_s) as client,
@@ -145,7 +149,7 @@ async def answer_and_save(
     try:
         yield line({"type": "progress", "stage": "recall", "part": 1, "parts": 1})
         remembered = await memory.recall(user, conversation_id)
-        async for event in ask(message, remembered, user):
+        async for event in ask(message, remembered, user, conversation_id):
             if event["type"] not in ("done", "error"):
                 yield line(event)
     except (asyncio.CancelledError, GeneratorExit):

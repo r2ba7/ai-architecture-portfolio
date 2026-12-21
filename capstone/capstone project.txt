@@ -1,26 +1,26 @@
 Instructions
 AI Architecture Design — Capstone Project Handbook & Grading Rubric Course: AI Architecture Design (MLOps MENA Academy) Instructor: Eng. Sameh Amin Passing Score (Certificate Requirement): 70 / 100 Due Date: Friday, 25 December 2026 (23:59 EET) Late Submission Policy: Flat -10 points deduction after the deadline
 
-Project Goal Bring together everything you built across Sessions 1 to 6 into one cohesive, production-minded Enterprise AI Architecture. Unify and refine your earlier mini-projects (Governance Pack, Dual-Path Use-Case Flows, RAG Pipeline, Service Deployment View, and Evaluation Plan) into an interview-ready portfolio inside your ai-architecture-portfolio repository, with clean extension hooks so an Agentic AI layer can be plugged in during Round 2.
+1- Project Goal Bring together everything you built across Sessions 1 to 6 into one cohesive, production-minded Enterprise AI Architecture. Unify and refine your earlier mini-projects (Governance Pack, Dual-Path Use-Case Flows, RAG Pipeline, Service Deployment View, and Evaluation Plan) into an interview-ready portfolio inside your ai-architecture-portfolio repository, with clean extension hooks so an Agentic AI layer can be plugged in during Round 2.
 
-Choose Your Domain Pick one unified enterprise domain across the entire capstone:
+2- Choose Your Domain Pick one unified enterprise domain across the entire capstone:
 
 E-Commerce & Marketing Automation (Default): Real-time personalization/recommendations + multi-turn Policy & Refund RAG assistant.
 Internal Operations Assistant (RAG + Read-Only Tools): Employee policy Q&A + read-only order/invoice/CRM lookups.
 Arabic Scanned-Document & Brochure Q&A: Digital PDFs, scanned Arabic contracts, and image-heavy brochures with tiered OCR/Vision parsing and PDPL/privacy controls.
 Approved Custom Domain: Any domain already approved in Session 1.
-Submission Format & Deliverables Submit a link to your public GitHub repository (ai-architecture-portfolio) or a cleanly organized Shared Google Drive Folder ("Anyone with the link can view"):
+3- Submission Format & Deliverables Submit a link to your public GitHub repository (ai-architecture-portfolio) or a cleanly organized Shared Google Drive Folder ("Anyone with the link can view"):
 Architecture Document (capstone/architecture-document.pdf — max 6–8 pages) covering Sections A–E.
 Walkthrough Slide Deck (capstone/walkthrough-slides.pdf — 8–10 slides).
 Editable Diagrams (diagrams/ — .drawio + PNG/SVG) with consistent component naming across C1, C2 Deployment, and C3 Dual-Path views.
 Lightweight Runnable PoC & 3–5 Min Demo Video (poc/ + link in README.md): Small working vertical slice using free-tier APIs (Groq/Gemini), local Ollama, or mocked DB/tools + 5–10 eval test cases + 3–5 min screen recording walkthrough.
-Required Sections in Your Architecture Document
+4- Required Sections in Your Architecture Document
 Section A — Framing, Governance & ADRs (Sessions 1–2): Business goals, ranked NFRs, 3–5 architecture principles, 3+ ADRs, and ARB/PDPL compliance checklist.
 Section B — End-to-End Architecture & C4 Diagrams (Sessions 2–5): C1 Context, C2 Service Deployment, C3 Dual-Path (Offline Ingestion vs. Online Inference), and Day-1 over-engineering check.
 Section C — Data, Context Engineering & Capacity Sizing (Sessions 3–5): Chunking/metadata sync/model pinning, multi-turn SQL history & hybrid compaction, hop-by-hop P95 latency budget, outage fallbacks, and CPU/GPU/KV-Cache + cost sizing.
 Section D — Security, Evaluations & Feedback Loop (Sessions 4–6): Threat model & bidirectional safeguards, golden-set Offline Evals with unbiased LLM-as-a-Judge + release gates, and Online monitoring + drift/human feedback loop.
 Section E — Agentic-Ready Extension Hooks (Prep for Round 2): Read-only tool contracts (RBAC), LLM Gateway abstraction, and state/HITL approval hooks.
-Grading Rubric (100 Points Total — Pass: 70/100)
+5- Grading Rubric (100 Points Total — Pass: 70/100)
 Framing, Governance & ADRs (15 pts)
 Architecture & C4 Diagrams (20 pts)
 Data, Context & Capacity Sizing (20 pts)

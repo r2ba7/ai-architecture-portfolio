@@ -61,6 +61,39 @@ class Services:
         except httpx.HTTPError as e:
             raise ServiceError("SQL Agent", e) from e
 
+    async def recent_messages(
+        self, username: str, role: str, customer_id: str | None, conversation_id: str | None
+    ) -> list[dict]:
+        """The user's latest messages with their answers, from all their conversations, oldest
+        first. The identity is the one the Backend sent with the question."""
+        params = {"username": username, "role": role, "conversation_id": conversation_id,
+                  "customer_id": customer_id}
+        try:
+            r = await self.http.get(f"{settings.BACKEND_URL}/internal/recent-messages",
+                                    params={k: v for k, v in params.items() if v is not None})
+            r.raise_for_status()
+            return r.json()
+        except httpx.HTTPError as e:
+            raise ServiceError("Backend", e) from e
+
+    async def tables(self, role: str) -> list[dict]:
+        """The tables this role may use, with descriptions and columns."""
+        try:
+            r = await self.http.get(f"{settings.SQL_AGENT_URL}/tables", params={"role": role})
+            r.raise_for_status()
+            return r.json()["tables"]
+        except httpx.HTTPError as e:
+            raise ServiceError("SQL Agent", e) from e
+
+    async def documents(self) -> list[dict]:
+        """Every document with its latest description, audience and live version."""
+        try:
+            r = await self.http.get(f"{settings.INGESTION_URL}/documents")
+            r.raise_for_status()
+            return r.json()
+        except httpx.HTTPError as e:
+            raise ServiceError("Ingestion Service", e) from e
+
     async def ask_database(
         self, question: str, role: str, customer_id: str | None, example: Example | None,
         on_stage: Callable[[str], None],

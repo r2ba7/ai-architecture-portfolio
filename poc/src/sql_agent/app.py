@@ -11,6 +11,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Literal
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request, status
@@ -25,7 +26,8 @@ from .agent import SqlAgent
 from .guard_client import GuardUnavailable
 from .hooks import LoggingHook
 from .llm import LLMUnavailable
-from .schemas import AskIn, AskOut, HealthOut, NamesOut, Stage
+from .schemas import AskIn, AskOut, ColumnOut, HealthOut, NamesOut, Stage, TableOut, TablesOut
+from .tables import tables_for
 
 log = logging.getLogger("sql_agent")
 DEPENDENCY_ERRORS = (GuardUnavailable, LLMUnavailable, psycopg.Error, PoolTimeout)
@@ -58,6 +60,20 @@ async def names(request: Request) -> NamesOut:
         return NamesOut(names=await request.app.state.agent.names())
     except DEPENDENCY_ERRORS as e:
         raise _unavailable(_dependency(e)) from e
+
+
+@app.get("/tables", response_model=TablesOut)
+async def tables(request: Request, role: Literal["admin", "employee", "customer"]) -> TablesOut:
+    """The tables this role may use, with their descriptions and columns, as stored in PostgreSQL.
+    Only for the Chat Service: its router and rewrite get them as an overview of the database."""
+    try:
+        catalog = await request.app.state.agent.database.catalog()
+    except DEPENDENCY_ERRORS as e:
+        raise _unavailable(_dependency(e)) from e
+    return TablesOut(tables=[
+        TableOut(name=t.name, description=t.description,
+                 columns=[ColumnOut(name=c.name, description=c.description) for c in t.columns])
+        for name in tables_for(role) if (t := catalog.get(name))])
 
 
 @app.post("/ask", response_model=AskOut)

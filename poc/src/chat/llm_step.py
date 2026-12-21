@@ -25,13 +25,17 @@ def template(prompt: Prompt) -> ChatPromptTemplate:
 
 class LLMStep:
     def __init__(
-        self, name: str, prompt: Prompt, build_llm: Callable[..., GatewayChat], max_tokens: int
+        self, name: str, prompt: Prompt, build_llm: Callable[..., GatewayChat], max_tokens: int,
+        thinking: bool = False,
     ) -> None:
         if prompt.output is None:
             raise ValueError(f"{prompt.id} has no form to fill in")
         self.name, self.prompt = name, prompt
         self._template = template(prompt)
         self._model = build_llm(max_tokens, temperature=0)
+        if thinking:  # Qwen's thinking phase, for this step only
+            self._model = self._model.model_copy(
+                update={"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}})
         self._llm = self._model.with_structured_output(
             prompt.output, method="json_schema", include_raw=True)
 

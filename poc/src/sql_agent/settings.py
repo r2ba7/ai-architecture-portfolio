@@ -50,11 +50,14 @@ ENABLE_THINKING = os.getenv("SQL_AGENT_THINKING", "true").lower() in {"1", "true
 LLM_TIMEOUT_S = float(os.getenv("SQL_AGENT_LLM_TIMEOUT_S", "120"))
 MAX_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_MAX_OUTPUT_TOKENS", "1200"))  # per call, with reasoning
 
-# Planning: how many small questions a broad one may become, and candidate tables for each
-MAX_PARTS = int(os.getenv("SQL_AGENT_MAX_PARTS", "5"))
+# Planning: how many things a broad question may look up, one query each, and its candidate tables
+MAX_LOOKUPS = int(os.getenv("SQL_AGENT_MAX_LOOKUPS", "5"))
+# Reusing an earlier question (reuse.py): below these probabilities it is one step less alike.
+REUSE_MIN_SAME = float(os.getenv("REUSE_MIN_SAME", "0.5"))
+REUSE_MIN_CLOSE = float(os.getenv("REUSE_MIN_CLOSE", "0.5"))
 MAX_TABLES = int(os.getenv("SQL_AGENT_MAX_TABLES", "6"))
 
-# Budgets per part. Whichever runs out first hands the work over to the validator.
+# Budgets per question. Whichever runs out first hands the work over to the validator.
 CONTEXT_TOKENS = int(os.getenv("SQL_AGENT_CONTEXT_TOKENS", "8192"))  # Qwen's context window
 MAX_STEPS = int(os.getenv("SQL_AGENT_MAX_STEPS", "8"))  # agent LLM calls
 MAX_QUERIES = int(os.getenv("SQL_AGENT_MAX_QUERIES", "5"))  # run_query calls
@@ -63,13 +66,16 @@ REVISION_STEPS = int(os.getenv("SQL_AGENT_REVISION_STEPS", "4"))  # extra, after
 REVISION_QUERIES = int(os.getenv("SQL_AGENT_REVISION_QUERIES", "2"))
 VALIDATOR_STEPS = int(os.getenv("SQL_AGENT_VALIDATOR_STEPS", "5"))  # LLM calls when it takes over
 VALIDATOR_QUERIES = int(os.getenv("SQL_AGENT_VALIDATOR_QUERIES", "3"))
-DEADLINE_S = float(os.getenv("SQL_AGENT_DEADLINE_S", "240"))  # whole question, all parts
+DEADLINE_S = float(os.getenv("SQL_AGENT_DEADLINE_S", "240"))
+# All LLM calls of a question together: plan, agent, checks, corrections and the validator. The GPU is
+# shared, so one difficult question must not keep it busy while others wait.
+MAX_LLM_CALLS = int(os.getenv("SQL_AGENT_MAX_LLM_CALLS", "16"))
 # Questions answered at the same time. One: Qwen's context window is shared by its slots.
 MAX_CONCURRENT = int(os.getenv("SQL_AGENT_MAX_CONCURRENT", "1"))
 
-# With a similar question's queries. Their number sets the budget: a full analysis has several.
-EXAMPLE_EXTRA_QUERIES = int(os.getenv("SQL_AGENT_EXAMPLE_EXTRA_QUERIES", "2"))  # to fix or add some
-EXAMPLE_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_EXAMPLE_OUTPUT_TOKENS", "2000"))  # several at once
+# Several queries in one reply, from the plan or from a similar question: they set the budget.
+EXTRA_QUERIES = int(os.getenv("SQL_AGENT_EXTRA_QUERIES", "2"))  # to fix or add some
+SEVERAL_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_SEVERAL_OUTPUT_TOKENS", "2000"))
 
 # Result sizes
 MAX_ROWS = int(os.getenv("SQL_AGENT_MAX_ROWS", "100"))  # rows fetched and returned

@@ -4,16 +4,16 @@ from monitoring.track import Result, track
 
 from .state import Part, PartState, position
 
-NAMES = {"documents": "documents", "orders": "database", "memory": "memory", "login": "login",
-         "other": "fixed reply"}
+NAMES = {"documents": "documents", "orders": "database", "memory": "conversation", "other": "fixed reply",
+         "clarify": "asking back"}
 
 
 def show_path(part: Part) -> None:
     """From the memory, starting from a similar earlier question, or the normal way."""
     way = {
-        "memory": "answer from the memory",
-        "login": "comparing with the login",
+        "memory": "answer from the latest messages",
         "other": "fixed reply, nothing to look up",
+        "clarify": "asking the user what is missing",
     }.get(part.place) or (
         f"{NAMES[part.place]}, starting from a similar earlier question" if part.match
         else f"{NAMES[part.place]}, the normal way")
@@ -24,11 +24,11 @@ def show_path(part: Part) -> None:
 
 def describe(line: Result, part: Part, answer: PartState) -> None:
     if answer.get("shortcut") == "used":
-        track("similar question", "INFO", "led to the answer", **position())
+        track("similar question", "INFO", f"led to the answer ({answer.get('reuse') or 'same'})", **position())
     elif answer.get("shortcut") == "fell_back":
         track("similar question", "WARNING", "did not lead to an answer, so the normal way was taken",
               **position())
-    {"documents": _documents, "orders": _database, "memory": _memory, "login": _other, "other": _other}[part.place](
+    {"documents": _documents, "orders": _database, "memory": _memory, "other": _other, "clarify": _other}[part.place](
         line, answer)
 
 
@@ -69,9 +69,9 @@ def _database(line: Result, answer: PartState) -> None:
 
 def _memory(line: Result, answer: PartState) -> None:
     if answer["outcome"] == "answered":
-        line.set("INFO", "answered from the memory")
+        line.set("INFO", "answered from the latest messages")
     else:
-        line.set("WARNING", "not in the memory")
+        line.set("WARNING", "not in the latest messages")
 
 
 def _other(line: Result, answer: PartState) -> None:

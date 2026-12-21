@@ -42,6 +42,28 @@ def renumber_citations(text: str, new: dict[int, int]) -> str:
     return CITATION_RE.sub(renumber, text)
 
 
+SENTENCE_RE = re.compile(r"(?:(?<=[.!?])|(?<=[.!?]\])|(?<=\]))\s+(?=[A-Z\-])|\n+")
+
+
+def without_statements(answer: str, wrong: list[str]) -> str:
+    """The answer without the sentences that make these statements. Empty if one isn't found."""
+
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"\w+", CITATION_RE.sub("", text).lower()))
+
+    sentences = [s for s in SENTENCE_RE.split(answer) if s.strip()]
+    remove: set[int] = set()
+    for statement in wrong:
+        wanted = words(statement)
+        same = {i for i, s in enumerate(sentences) if wanted and (
+            len(wanted & words(s)) >= 0.8 * len(wanted) or (words(s) and words(s) <= wanted))}
+        if not same:
+            return ""
+        remove |= same
+    separator = "\n" if "\n" in answer else " "
+    return separator.join(s.strip() for i, s in enumerate(sentences) if i not in remove)
+
+
 def numbers(text: str) -> set[Fraction]:
     found = {Fraction(n.replace(",", "")) for n in NUMBER_RE.findall(text)}
     return found | {Fraction(WORDS.index(w.lower())) for w in WORD_RE.findall(text)}

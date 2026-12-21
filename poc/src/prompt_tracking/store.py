@@ -61,7 +61,9 @@ class PromptStore:
         registered = [self._register(p, commit) for p in prompts]
         ids = {r.id for r in registered}
         for known in self._mlflow.search_prompts():
-            if known.name not in ids and IN_USE in (known.aliases or {}):
+            # Only a version knows its aliases, the prompt itself doesn't.
+            if known.name not in ids and any(
+                    IN_USE in (v.aliases or []) for v in self._mlflow.search_prompt_versions(known.name)):
                 self._mlflow.delete_prompt_alias(known.name, IN_USE)  # removed from the code
         return registered
 

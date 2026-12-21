@@ -73,7 +73,7 @@ All three actors use the same backend.
   - **LLM (Qwen):** heaviest
   - **Cross-encoder reranker** (GPU): medium weight, heavier than the embedding model, so it needs its own scaling under many concurrent questions
   - **Embedding model:** lightest, on the CPU
-  - **Guard models:** PIGuard (prompt injection) and SQLQueryShield (malicious SQL), on the CPU
+  - **Guard models:** Horizon-Labs prompt-injection-guard-small, 8-bit ONNX (prompt injection) and SQLQueryShield (malicious SQL), on the CPU
   - **Decision model:** OpenDecider-nano, checks whether a customer asks about other customers' data, on the GPU
 - **Each microservice exposes an API, including a health check.** The caller checks a model service's health before calling it.
 - **Two gateways, each its own service.** They check the health of their providers and fail over, always local first. If no provider can answer, they return a clear error.
@@ -88,7 +88,7 @@ All three actors use the same backend.
   - Its scores are an extra layer. Read-only access is guaranteed by query validation, database grants and row-level security.
   - Text longer than a model's window is checked in overlapping windows, and the highest score counts.
   - Model revisions are pinned, and no code from the model repos is executed.
-  - Licences: PIGuard is MIT. SQLQueryShield's model page states no licence; it is downloaded from Hugging Face for this PoC and not redistributed here. Check it before any commercial use.
+  - Licences: Horizon-Labs prompt-injection-guard-small is Apache-2.0. SQLQueryShield's model page states no licence; it is downloaded from Hugging Face for this PoC and not redistributed here. Check it before any commercial use.
 - **Embedding and reranker: separate microservices**, even though they are light:
   - the embedding service is shared by ingestion and query, so one model version is used for both
   - the reranker needs its own scaling under many concurrent questions
@@ -240,7 +240,7 @@ guard -> understand -> choose places -> answer each part -> (more than one part?
          split          orders, memory  or an answer from memory
 ```
 
-1. **Guard**: PIGuard checks the message for prompt injection. If the guard is down, nothing passes.
+1. **Guard**: the input guard checks the message for prompt injection. If the guard is down, nothing passes.
 2. **Understand**: the LLM rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?") and splits it into topics, as many as there are. Only this step and answers from memory see the conversation; the agents get a complete question.
 3. **Choose places**: the router picks `documents`, `orders` or `other` for each topic (see below). A claim or question about who the user is ("I'm customer X", "Am I an admin?") goes to `login`: code (`login.py`) compares it with the login token and says who is signed in. Questions about the conversation or the user themselves go to `memory`, and on to the documents or orders if the memory doesn't have the answer. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
 4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.

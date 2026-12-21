@@ -28,8 +28,8 @@ from qdrant_client import AsyncQdrantClient
 from chat import settings
 from chat.clients import Services
 from chat.nodes import Node, NodeStore
-from chat.document_agent import ANSWER, REWRITE, VERIFY_ANSWER, VERIFY_SOURCES
-from chat.memory import UNDERSTAND
+from chat.document_agent import ANSWER, REWRITE, VERIFY_ANSWER
+from chat.memory import CLARIFY, REWRITE_MESSAGE, SPLIT
 from chat.prompts import ROUTE_PROMPT
 from chat.retrieval import Retriever, accepted, pick_sources
 from ingestion.storage import LocalStorage
@@ -37,7 +37,7 @@ from prompt_tracking.catalog import PROMPTS
 from prompt_tracking.client import DATABASE, DOCUMENTS, save_test_run
 
 CHAT_URL = f"http://127.0.0.1:{settings.CHAT_PORT}"
-DOCUMENT_PROMPTS = [UNDERSTAND, ROUTE_PROMPT, VERIFY_SOURCES, REWRITE, ANSWER, VERIFY_ANSWER]
+DOCUMENT_PROMPTS = [REWRITE_MESSAGE, SPLIT, ROUTE_PROMPT, CLARIFY, REWRITE, ANSWER, VERIFY_ANSWER]
 SQL_PROMPTS = [p for p in PROMPTS if p.id.startswith("sql.")]
 STAGES = ("dense", "BM25", "fused", "reranked", "sources")
 
@@ -101,7 +101,7 @@ async def test_search() -> bool:
         for case in CASES:
             progress.step(case.question, found["sources"].count(None))
             c = await retriever.search(case.question, case.role)
-            sources = pick_sources(accepted(c.reranked))
+            sources = await pick_sources(accepted(c.reranked))
             by_stage = (texts(c.dense), texts(c.bm25), texts(c.fused),
                         texts([n for n, _ in c.reranked]), [s.text for s in sources])
             for stage, stage_texts in zip(STAGES, by_stage):
@@ -130,7 +130,7 @@ async def test_answers() -> bool:
             progress.step(question, len(failures))
             customer_id = "ALFKI" if role == "customer" else None
             r = await http.post(f"{CHAT_URL}/chat", json={
-                "message": question, "role": role, "customer_id": customer_id})
+                "username": "test-chat", "message": question, "role": role, "customer_id": customer_id})
             r.raise_for_status()
             body = r.json()
             calls = [s["llm"]["provider"] for s in body["trace"]["steps"] if s["llm"]]
@@ -186,7 +186,7 @@ async def test_answers() -> bool:
     if timings:
         print("   median time per step: " + ", ".join(
             f"{step} {statistics.median(t.get(step, 0) for t in timings):.0f} ms"
-            for step in ("guard", "understand", "choose_places", "retrieve", "verify_sources", "write_answer", "verify_answer")))
+            for step in ("guard", "understand", "choose_places", "retrieve", "write_answer", "verify_answer")))
         totals = sorted(sum(t.values()) / 1000 for t in timings)
         print(f"   total time: median {statistics.median(totals):.1f} s, max {totals[-1]:.1f} s; "
               f"rewrote the question {sum('rewrite' in t for t in timings)}x")
@@ -210,7 +210,7 @@ async def test_hard() -> bool:
         for case in HARD:
             progress.step(case.question, len(results["nobody"]) + len(wrong))
             r = await http.post(f"{CHAT_URL}/chat", json={
-                "message": case.question, "role": case.role,
+                "username": "test-chat", "message": case.question, "role": case.role,
                 "customer_id": "ALFKI" if case.role == "customer" else None})
             r.raise_for_status()
             body = r.json()
@@ -247,7 +247,7 @@ async def test_orders() -> bool:
         for question, role, customer_id, outcome, fact in ORDERS:
             progress.step(question, len(failures))
             r = await http.post(f"{CHAT_URL}/chat", json={
-                "message": question, "role": role, "customer_id": customer_id})
+                "username": "test-chat", "message": question, "role": role, "customer_id": customer_id})
             r.raise_for_status()
             body = r.json()
             if body["outcome"] != outcome or not re.search(fact, body["reply"]):
@@ -257,7 +257,7 @@ async def test_orders() -> bool:
     print(f"\norders through the SQL agent: {len(ORDERS) - len(failures)}/{len(ORDERS)}")
     print("\n".join(failures) if failures else "   no failures")
     right = len(ORDERS) - len(failures)
-    save_test_run("sql-agent", "through the chat", [UNDERSTAND, ROUTE_PROMPT, *SQL_PROMPTS], {
+    save_test_run("sql-agent", "through the chat", [REWRITE_MESSAGE, SPLIT, ROUTE_PROMPT, CLARIFY, *SQL_PROMPTS], {
         "right": right, "total": len(ORDERS), "score": right / len(ORDERS)}, misses=failures,
         questions=[ORDERS_DATA], depends_on=[DATABASE])
     return not failures

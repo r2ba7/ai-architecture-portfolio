@@ -1,15 +1,21 @@
 """SqlAgent: the public entry point. Wires database, guard, LLM, planner and graph together.
 
-    customer check -> plan -> for each part: schema of its tables -> the graph, with a fresh
-    context -> join
+    customer check -> plan -> schema of the planned tables -> the graph, with a fresh context
 
 The customer check (planner.about_others) is the first step for every customer's question, an LLM
 call of its own: what is about other customers or the whole company is refused before anything is
 planned. The Chat Service sends several topics as a numbered list; each is checked by itself, so the
 ones that are allowed still get their answer. Staff may see everything, so they skip it.
 
-With an example (a similar question from the past) there is no plan: the agent starts from its
-tables and queries. If that gives no checked answer, the question is answered the normal way.
+With an example (a similar question from the past) the first step is to compare the two (reuse.py):
+
+    same       code fills in the new names, numbers and years (fill.py) and runs the queries; the
+               model only writes the answer
+    close      no plan: the agent starts from its tables and queries, and edits them
+    different  the normal way
+
+If code can't fill in the values, or a query finds nothing, "same" is treated as "close". If the
+example gives no checked answer, the question is answered the normal way.
 """
 
 import asyncio
@@ -21,18 +27,31 @@ from dataclasses import replace
 
 import httpx
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import HumanMessage, SystemMessage
 
 from monitoring.track import stage
 
-from . import planner, settings
+from . import planner, prompts, settings
 from .database import Database, Identity
-from .graph import RECURSION_LIMIT, REFUSALS, RunContext, build_graph
+from .fill import fill_in
+from .graph import RECURSION_LIMIT, REFUSALS, RunContext, build_graph, run_ready
 from .guard_client import HttpSqlGuard, SqlGuard
 from .hooks import AgentHook, emit, total
-from .llm import GatewayChat, build_llm
-from .schemas import AskIn, AskOut, Example, PartReport, QueryReport, Stage, Status
+from .llm import GatewayChat, build_llm, metrics_of
+from .reuse import judge_reuse
+from .schemas import (
+    AskIn,
+    AskOut,
+    Example,
+    ExampleQuery,
+    PartReport,
+    QueryReport,
+    Reusable,
+    Stage,
+    Status,
+)
 from .tables import CUSTOMER_ROLE
-from .tools import Attempt, Part, Workspace, build_tools
+from .tools import Attempt, Workspace, build_tools
 
 CHECK_TIMEOUT_S = 8.0
 MAX_NAMES = 100_000  # of one kind
@@ -106,7 +125,7 @@ class SqlAgent:
                 request.question, Identity(request.role, request.customer_id), run_id, on_stage)
             config = {"recursion_limit": RECURSION_LIMIT, "callbacks": callbacks,
                       "run_name": "sql_agent"}
-            parts, reports, shortcut = [], [], None
+            reports, shortcut, reuse = [], None, None
             allowed = topics_of(request.question)
             if request.role == CUSTOMER_ROLE:
                 allowed, unclear = [], 0
@@ -115,35 +134,40 @@ class SqlAgent:
                         others = await planner.about_others(replace(run, question=topic), config)
                         unclear += others is None
                         if others:
-                            parts.append(Part(topic="", question=topic, tables=[]))
                             reports.append(refuse_other_customers(topic))
                         else:
                             allowed.append(topic)
                     if unclear:
                         line.set("ERROR", "gave no result; the SQL agent decides, and the database "
                                  "still shows only the customer's own rows")
-                    elif parts:
-                        line.set("WARNING", f"refused {len(parts)} of {len(parts) + len(allowed)}: "
+                    elif reports:
+                        line.set("WARNING", f"refused {len(reports)} of {len(reports) + len(allowed)}: "
                                  "about other customers")
                     else:
                         line.set("INFO", "only about the customer's own data")
             if not allowed:
                 pass  # everything was refused
             elif request.example:
-                part = Part(topic="", question=request.question, tables=request.example.tables)
+                example = request.example
                 # Half of the time at most, so the normal way still has enough.
-                report = await self._answer(run, part, 2, config, request.example)
-                shortcut = "used" if is_final(report) else "fell_back"
+                first = replace(run, deadline=time.monotonic() + run.time_left / 2)
+                reuse, report = await self._compare(first, example), None
+                tables = planner.Plan(tables=example.tables)
+                if reuse == "same":
+                    ready = await self._fill_in(first, example)
+                    report = await self._answer(first, tables, config, ready=ready) if ready else None
+                    reuse = "same" if report else "close"
+                if reuse == "close":
+                    report = await self._answer(first, tables, config, example)
+                if report:
+                    shortcut = "used" if is_final(report) else "fell_back"
                 if shortcut == "used":
-                    parts, reports = [part], [report]
+                    reports = [report]
             if allowed and shortcut != "used":
                 # Nothing was refused: the question as it came.
-                question = "\n".join(allowed) if parts else request.question
-                planned = await planner.plan(replace(run, question=question), config)
-                answers = [await self._answer(run, part, len(planned) - i, config)
-                           for i, part in enumerate(planned)]
-                parts, reports = [*planned, *parts], [*answers, *reports]
-            answer, status = join(parts, reports)
+                mine = replace(run, question="\n".join(allowed) if reports else request.question)
+                reports = [await self._answer(mine, await planner.plan(mine, config), config), *reports]
+            answer, status = join(reports)
         except Exception as e:
             emit(self.hooks, "on_error", run_id, e)
             raise
@@ -153,7 +177,7 @@ class SqlAgent:
             answer += UNCONFIRMED
         result = AskOut(
             status=status, answer=answer, validated=validated, parts=reports,
-            shortcut=shortcut, steps=run.steps,
+            shortcut=shortcut, reuse=reuse, steps=run.steps,
             providers=list(dict.fromkeys(c.provider for c in run.calls)),
             metrics=total(run.calls, time.monotonic() - start),
         )
@@ -164,7 +188,7 @@ class SqlAgent:
         self, question: str, identity: Identity, run_id: str = "",
         on_stage: Callable[[Stage], None] = lambda stage: None,
     ) -> RunContext:
-        """Everything a whole question needs; _answer makes one per part from it."""
+        """Everything a question needs."""
         work = Workspace(identity=identity, database=self.database, guard=self.guard,
                          catalog=await self.database.catalog())
         return RunContext(
@@ -172,26 +196,59 @@ class SqlAgent:
             llm=self.llm, http=self._http, work=work, tools={}, hooks=self.hooks,
             deadline=time.monotonic() + settings.DEADLINE_S, on_stage=on_stage)
 
+    async def _compare(self, run: RunContext, example: Example) -> Reusable:
+        """How much is the earlier question like this one? No verdict counts as different."""
+        with stage("compare questions") as line:
+            if example.identical:
+                verdict, sure = "same", ""
+            else:
+                run.on_stage("explore")
+                started_at, start = time.time(), time.perf_counter()
+                try:
+                    async with asyncio.timeout(max(run.time_left, 0)):
+                        found, message = await judge_reuse(run.llm, [
+                            SystemMessage(prompts.SAME_QUERY.system),
+                            HumanMessage(prompts.same_query(run.question, example))])
+                except TimeoutError:
+                    line.set("WARNING", "no time left for it")
+                    return "different"
+                metrics = metrics_of(
+                    message, "planner", prompts.SAME_QUERY, started_at, time.perf_counter() - start)
+                run.calls.append(metrics)
+                emit(self.hooks, "on_llm_call", run.run_id, metrics)
+                verdict = found.verdict
+                sure = f" ({found.probabilities[verdict]:.0%} sure)" if found.probabilities else ""
+            # A customer's queries rely on seeing only their own rows, those of staff on seeing all.
+            if verdict == "same" and example.by_customer != (run.work.identity.role == CUSTOMER_ROLE):
+                verdict = "close"
+            line.set("INFO", f"{verdict}{sure}")
+        return verdict
+
+    async def _fill_in(self, run: RunContext, example: Example) -> list[ExampleQuery] | None:
+        name = next((n.value for n in example.names if n.kind == "customer"), None)
+        customer = await run.work.find_customer(name) if name else None
+        return fill_in(example, run.question, customer)
+
     async def _answer(
-        self, run: RunContext, part: Part, parts_left: int, config: dict,
-        example: Example | None = None,
-    ) -> PartReport:
-        """Run the graph for one part, in a workspace and context of its own."""
+        self, run: RunContext, plan: planner.Plan, config: dict, example: Example | None = None,
+        ready: list[ExampleQuery] | None = None,
+    ) -> PartReport | None:
+        """Run the graph, in a workspace and context of its own. None if the ready queries didn't work."""
         started_at, start = time.time(), time.monotonic()
 
-        work = replace(run.work, attempts=[], described={}, question=part.question, example=example)
-        if example:
-            work.queries_left = max(
-                work.queries_left, len(example.queries) + settings.EXAMPLE_EXTRA_QUERIES)
-        # Every part gets its share of the time, so an early one can't use it all.
-        mine = replace(run, question=part.question, work=work, tools=build_tools(work),
-                       deadline=time.monotonic() + run.time_left / parts_left)
+        work = replace(run.work, attempts=[], described={}, question=run.question, example=example,
+                       lookups=plan.lookups, ready=ready or [])
+        work.queries_left = max(work.queries_left, work.several + settings.EXTRA_QUERIES)
+        mine = replace(run, work=work, tools=build_tools(work))
         work.find_tables = lambda missing: planner.more_tables(mine, config, missing)
         await work.find_codes()
-        work.get_schema(part.tables)
-        state = await self._graph.ainvoke({}, context=mine, config=config)
+        work.get_schema(plan.tables)
+        begin = await run_ready(mine) if ready else {}
+        if begin is None:
+            return None
+        state = await self._graph.ainvoke(begin, context=mine, config=config)
         return PartReport(
-            question=part.question, tables=list(work.described), status=state["status"],
+            question=run.question, lookups=plan.lookups, tables=list(work.described), status=state["status"],
             answer=state["answer"], queries=[_report(a) for a in work.attempts],
             answered_by="validator" if state.get("took_over") else "agent",
             verdict=state.get("verdict", "no_verdict"), feedback=state.get("feedback") or None,
@@ -249,9 +306,8 @@ def is_final(report: PartReport) -> bool:
         report.status == "answered" and report.verdict == "approved")
 
 
-def join(parts: list[Part], reports: list[PartReport]) -> tuple[str, Status]:
-    """One answer from the checked answers of the parts. Code does it: an LLM call would take long
-    and could change a number."""
+def join(reports: list[PartReport]) -> tuple[str, Status]:
+    """The answer, and which topics of a customer's message were refused."""
     if len(reports) == 1:
         return reports[0].answer, reports[0].status
     if not any(r.status == "answered" for r in reports):
@@ -259,8 +315,8 @@ def join(parts: list[Part], reports: list[PartReport]) -> tuple[str, Status]:
         order: list[Status] = ["refused", "unanswerable", "failed"]
         first = min(reports, key=lambda r: order.index(r.status))
         return first.answer, first.status
-    sections = [f"{p.topic.strip() or p.question}\n{r.answer}" for p, r in zip(parts, reports)]
-    return "\n\n".join(sections), "answered"
+    return "\n\n".join(r.answer if r.status == "answered" else f"{r.question}\n{r.answer}"
+                       for r in reports), "answered"
 
 
 def _report(attempt: Attempt) -> QueryReport:

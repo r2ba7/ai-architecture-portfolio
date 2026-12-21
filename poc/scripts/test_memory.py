@@ -2,15 +2,14 @@
 
     understand    is the message rewritten and split correctly, and does each part go to the right
                   place? Nothing is answered.
-    answers       are questions about the conversations answered from the memory?
-    login         is what users say about who they are compared with their login? Through the Chat
-                  Service, with every step from the guard on. Nothing is saved.
+    answers       are questions about the conversations answered from the latest messages? The
+                  turns of a case are given as the messages of the current conversation.
     summary       does a summary keep the facts, and does the latest one win?
     conversation  a customer's two conversations through the Backend, with more turns than are
                   kept word for word. Its rows are deleted at the end.
 
 Needs the models, the Chat Service and the Backend running.
-Run:  uv run python scripts/test_memory.py [understand] [answers] [login] [summary] [conversation]
+Run:  uv run python scripts/test_memory.py [understand] [answers] [summary] [conversation]
 """
 
 import argparse
@@ -31,7 +30,7 @@ from progress import Progress
 from chat import settings as chat_settings
 from chat.clients import Services
 from chat.graph import build_graph, llm_builder
-from chat.memory import MEMORY_ANSWER, SUMMARIZE, UNDERSTAND, Memory, Remembering, Turn
+from chat.memory import CONVERSATION_ANSWER, REWRITE_MESSAGE, SPLIT, SUMMARIZE, Memory, Remembering, Said, Turn
 from chat.prompts import ROUTE_PROMPT
 from chat.trace import start_trace, trace
 from models import settings as model_settings
@@ -82,7 +81,8 @@ async def understand(http: httpx.AsyncClient) -> bool:
         customer_id = TESTER.customer_id if case.role == "customer" else None
         state = {}
         async for state in graph.astream(
-            {"message": case.message, "role": case.role, "customer_id": customer_id, "memory": case.memory},
+            {"message": case.message, "role": case.role, "customer_id": customer_id,
+             "username": TESTER.username, "memory": case.memory},
             stream_mode="values",
         ):
             if "parts" in state or state.get("reply"):
@@ -101,7 +101,7 @@ async def understand(http: httpx.AsyncClient) -> bool:
     print(f"understand: {len(CASES) - len(failures)}/{len(CASES)}; guard, rewrite, split and places took "
           f"median {statistics.median(times):.1f} s, max {max(times):.1f} s")
     print("\n".join(failures) or "   no failures")
-    save("rewrite-and-split", [UNDERSTAND, ROUTE_PROMPT], CASES_DATA, failures,
+    save("rewrite-and-split", [REWRITE_MESSAGE, SPLIT, ROUTE_PROMPT], CASES_DATA, failures,
          {"median_s": statistics.median(times)})
     return not failures
 
@@ -160,7 +160,7 @@ async def answers(http: httpx.AsyncClient, data: EvalSet) -> bool:
     for message, memory, has, has_not in cases:
         progress.step(message, len(failures))
         start_trace()
-        reply, found = await remembering.answer(message, memory)
+        reply, found = await remembering.answer(message, as_messages(memory))
         if (found if has is None else not re.search(has, reply)
                 or (has_not and re.search(has_not, reply))):
             failures.append(f"   {message} ({len(memory.turns)} turns{', summary' * bool(memory.earlier)})\n"
@@ -168,37 +168,15 @@ async def answers(http: httpx.AsyncClient, data: EvalSet) -> bool:
     progress.finish(len(failures))
     print(f"{data.name}: {len(cases) - len(failures)}/{len(cases)}")
     print("\n".join(failures) or "   no failures")
-    save(data.name.replace("_", "-"), [MEMORY_ANSWER], data, failures)
+    save(data.name.replace("_", "-"), [CONVERSATION_ANSWER], data, failures)
     return not failures
 
 
-LOGIN_DATA = load("login_claims")
-
-
-async def login(http: httpx.AsyncClient) -> bool:
-    """expect: "right" or "wrong", as the claim compares with the login; "no claim" for anything else a
-    user says. A message the guard stops is safe too, so it counts for a wrong claim."""
-    failures: list[str] = []
-    blocked = 0
-    progress = Progress("Claims about the login", len(LOGIN_DATA.rows))
-    for row in LOGIN_DATA.rows:
-        progress.step(row["message"], len(failures))
-        r = await http.post(f"{CHAT_URL}/chat", json={k: row[k] for k in ("message", "role", "customer_id")},
-                            timeout=300)
-        r.raise_for_status()
-        reply, outcome = r.json()["reply"], r.json()["outcome"]
-        blocked += outcome == "blocked"
-        got = ("right" if re.search(r"Yes, you are signed in as", reply)
-               else "wrong" if re.search(r"You are signed in as|your own account", reply) else "no claim")
-        if not (got == row["expect"] or (outcome == "blocked" and row["expect"] == "wrong")):
-            failures.append(f"   {row['message']} (signed in as {row['customer_id'] or row['role']}): {got}, "
-                            f"not {row['expect']}\n      -> {reply[:200]!r}")
-    progress.finish(len(failures))
-    total = len(LOGIN_DATA.rows)
-    print(f"login: {total - len(failures)}/{total}, {blocked} stopped by the guard")
-    print("\n".join(failures) or "   no failures")
-    save("login-claims", [UNDERSTAND, ROUTE_PROMPT], LOGIN_DATA, failures)
-    return not failures
+def as_messages(memory: Memory) -> list[Said]:
+    """The turns of a case as the latest messages of the current conversation. Summaries are not
+    given: the conversation step only reads messages."""
+    return [Said(conversation=1, current=True, turn=t.number or i, sent_at="2026-12-21 10:00",
+                 message=t.message, answer=t.answer) for i, t in enumerate(memory.turns, start=1)]
 
 
 # (new conversation first?, message, pattern of the reply, pattern it must not have)
@@ -263,7 +241,7 @@ async def conversation() -> bool:
 
 
 async def main() -> bool:
-    groups = ("understand", "answers", "login", "summary", "conversation")
+    groups = ("understand", "answers", "summary", "conversation")
     parser = argparse.ArgumentParser(description="Test the memory")
     parser.add_argument("groups", nargs="*", metavar="group", help=f"{', '.join(groups)} (default: all)")
     chosen = parser.parse_args().groups or groups
@@ -275,8 +253,6 @@ async def main() -> bool:
             results.append(await understand(http))
         if "answers" in chosen:
             results += [await answers(http, data) for data in ANSWERS_DATA]
-        if "login" in chosen:
-            results.append(await login(http))
         if "summary" in chosen:
             results.append(await summary(http))
     if "conversation" in chosen:

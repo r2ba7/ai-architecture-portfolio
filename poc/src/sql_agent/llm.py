@@ -15,7 +15,7 @@ from models.usage import read_usage
 from prompt_tracking.prompt import Prompt
 
 from . import settings
-from .schemas import LLMCallMetrics
+from .schemas import LLMCallMetrics, Node
 
 
 class LLMUnavailable(Exception):
@@ -93,13 +93,19 @@ async def call_llm(
         )
     except openai.APIError as e:
         raise LLMUnavailable(f"LLM Gateway call failed ({type(e).__name__})") from e
-    latency = time.perf_counter() - start
+    return message, metrics_of(message, node, prompt, started_at, time.perf_counter() - start)
+
+
+def metrics_of(
+    message: AIMessage, node: Node, prompt: Prompt, started_at: float, latency: float
+) -> LLMCallMetrics:
     info = message.additional_kwargs.pop("gateway")
     if info["tokens_per_second"] is None and latency:
         info["tokens_per_second"] = info["output_tokens"] / latency
     info["tokens_per_second"] = round(info["tokens_per_second"], 1)
     output = [message.text] if message.text else []
     output += [f"{c['name']}({json.dumps(c['args'], ensure_ascii=False)})" for c in message.tool_calls]
-    return message, LLMCallMetrics(
-        node=node, prompt_id=prompt.id, prompt_fingerprint=prompt.fingerprint, latency_s=round(latency, 3), started_at=started_at, output="\n".join(output),
+    return LLMCallMetrics(
+        node=node, prompt_id=prompt.id, prompt_fingerprint=prompt.fingerprint,
+        latency_s=round(latency, 3), started_at=started_at, output="\n".join(output),
         reasoning=message.additional_kwargs.get("reasoning_content", ""), **info)

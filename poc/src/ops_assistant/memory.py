@@ -9,6 +9,10 @@ ends. If one isn't ready when the next message arrives, recall() finishes it fir
 said is ever missing. The same happens after a restart.
 
 Everything is read with the user's own identity, so row-level security applies.
+
+What comes back of a message is what it was understood as, not always the message itself: the parts
+of it that went to other (small talk, and claims about who the user is, like "Hi, I'm Maria
+Anders") are stored but never come back. See remembered().
 """
 
 import asyncio
@@ -36,7 +40,28 @@ class _Turns:
     """Turns that are not in a summary yet."""
 
     last: int  # number of the last one
-    turns: list[dict[str, Any]]  # blocked ones left out
+    turns: list[dict[str, Any]]  # as remembered(): blocked and small talk left out
+
+
+def remembered(message: str, metadata: dict[str, Any] | None) -> str | None:
+    """What the memory keeps of a message: None to leave it out. A blocked message may be an attack;
+    a part that went to other is small talk or a claim about the user. If a message had such a part,
+    only its other queries, as the input stage wrote them, are kept."""
+    metadata = metadata or {}
+    outcome, parts = metadata.get("outcome"), metadata.get("parts") or []
+    if outcome == "blocked" or (outcome == "small_talk" and not parts):
+        return None
+    if not any(part.get("place") == "other" for part in parts):
+        return message
+    kept = [part["question"] for part in parts if part.get("place") != "other" and part.get("question")]
+    return "\n".join(kept) or None
+
+
+def asked(metadata: dict[str, Any] | None) -> list[dict[str, str]]:
+    """What the answer asked the user back, if it did: each unfinished request with its question."""
+    return [{"query": part.get("question", ""), "ask": part["ask"], "asks_for": part.get("asks_for", "")}
+            for part in (metadata or {}).get("parts") or []
+            if part.get("place") == "clarify" and part.get("ask")]
 
 
 _locks: defaultdict[User, asyncio.Lock] = defaultdict(asyncio.Lock)  # one summary at a time
@@ -96,16 +121,16 @@ async def _read(user: User, conversation_id: UUID | None) -> dict[str, Any]:
 async def _turns_after(conn, conversation_id: UUID, after: int, keep_latest: int = 0) -> _Turns:
     """Turns after a number, without the latest few."""
     rows = await (await conn.execute(
-        "SELECT turn, message, answer, metadata->>'outcome' FROM memory.conversation_history "
+        "SELECT turn, message, answer, metadata FROM memory.conversation_history "
         "WHERE conversation_id = %(id)s AND turn > %(after)s AND turn <= "
         "(SELECT max(turn) FROM memory.conversation_history WHERE conversation_id = %(id)s) - %(keep)s "
         "ORDER BY turn", {"id": conversation_id, "after": after, "keep": keep_latest})).fetchall()
     return _Turns(
         last=rows[-1][0] if rows else after,
-        # A blocked message may be an attack: it must not come back through the memory.
-        turns=[{"number": number, "message": message,
-                "answer": "(an error, no answer)" if outcome == "failed" else answer}
-               for number, message, answer, outcome in rows if outcome != "blocked"])
+        turns=[{"number": number, "message": kept, "asked": asked(metadata),
+                "answer": "(an error, no answer)" if (metadata or {}).get("outcome") == "failed" else answer}
+               for number, message, answer, metadata in rows
+               if (kept := remembered(message, metadata)) is not None])
 
 
 async def _summarize(summary: str, newer: str, turns: list[dict[str, Any]]) -> str | None:

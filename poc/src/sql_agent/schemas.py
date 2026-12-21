@@ -14,6 +14,8 @@ Status = Literal["answered", "refused", "unanswerable", "failed"]
 
 
 Node = Literal["planner", "agent", "validator"]
+# Can an earlier question be reused for this one? (reuse.py)
+Reusable = Literal["same", "close", "different"]
 Verdict = Literal["approved", "rejected", "no_verdict"]
 
 # What the agent is doing right now, reported while it works.
@@ -28,11 +30,24 @@ class ExampleQuery(BaseModel):
     sql: str = Field(max_length=8000)
 
 
+class FoundName(BaseModel):
+    kind: str  # customer, product, ...
+    value: str  # as the database spells it
+
+
 class Example(BaseModel):
-    """A similar question from the past and the queries that answered it. Only a hint for the model:
-    whatever it writes from it passes the same checks as any other query."""
+    """A similar question from the past and the queries that answered it. Whatever comes from it
+    passes the same checks as any other query."""
 
     question: str  # names, codes and numbers replaced, like [customer]; the same in the queries
+    # The years and numbers that were taken out of it, in order. An ID stays hidden: "".
+    years: list[int] = []
+    numbers: list[str] = []
+    # What the new question has in their place. Its names come from the question itself.
+    names: list[FoundName] = []
+    new_years: list[int] = []
+    new_numbers: list[str] = []
+    identical: bool = False  # the same words as the new question, apart from those
     by_customer: bool  # the tables showed only that customer's rows
     tables: list[str]
     queries: list[ExampleQuery] = Field(min_length=1, max_length=10)
@@ -117,9 +132,10 @@ class QueryReport(BaseModel):
 
 
 class PartReport(BaseModel):
-    """How one part of the question was answered. A simple question has one part."""
+    """How the question was answered. A topic that a customer may not ask about has a report of its own."""
 
     question: str
+    lookups: list[str] = []  # what a broad question was planned to look up, one query each
     tables: list[str]  # whose schema was used
     status: Status
     answer: str
@@ -137,6 +153,7 @@ class AskOut(BaseModel):
     validated: bool = False  # every part that was answered was approved
     parts: list[PartReport] = []
     shortcut: Literal["used", "fell_back"] | None = None  # what became of the example
+    reuse: Reusable | None = None  # how much the example is like the question
     steps: list[Step] = []
     providers: list[str] = []
     metrics: Metrics
@@ -144,6 +161,23 @@ class AskOut(BaseModel):
 
 class NamesOut(BaseModel):
     names: dict[str, list[str]]  # what they are, e.g. "customer" -> every name of that kind
+
+
+class ColumnOut(BaseModel):
+    name: str
+    description: str | None
+
+
+class TableOut(BaseModel):
+    name: str
+    description: str
+    columns: list[ColumnOut]
+
+
+class TablesOut(BaseModel):
+    """What the database holds for one role: the Chat Service's overview for the router."""
+
+    tables: list[TableOut]
 
 
 class HealthOut(BaseModel):

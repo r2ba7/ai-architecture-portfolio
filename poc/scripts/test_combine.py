@@ -1,7 +1,7 @@
 """Does Qwen put several answers into one reply without losing or adding anything?
 
 evals/combine.jsonl has checked answers to several questions each, from the documents, the database,
-the memory and the login, also ones that say something isn't known or allowed. A case is right if
+the memory, also ones that say something isn't known or allowed. A case is right if
 the code accepted Qwen's text (combine.difference) and every name is still in it. A text that the
 code rejects does no harm: the user then gets the answers under their headings.
 

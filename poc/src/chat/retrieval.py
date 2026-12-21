@@ -1,19 +1,24 @@
-"""Document retrieval: dense + BM25 in parallel -> RRF -> rerank -> minimum score -> pick the sources.
+"""Document retrieval: dense + BM25 in parallel -> RRF -> rerank -> the best by rank -> pick the sources.
 
 Dense search finds chunks by meaning; BM25 finds chunks, sections and document titles by
 words. All levels compete in the reranker, and of a section and a chunk inside it, only the
-higher-scoring one is used. A winning chunk also brings its neighbours.
+higher-scoring one is used.
 
-A search always finds something, so a passage also needs a minimum score. If the question is searched
-in several versions, a passage that enough of them found is accepted as well: the cross-encoder can
-score a right passage low. The LLM still checks every source.
+A winning chunk also brings its neighbours. With NEIGHBOUR_SCORES on, only those the cross-encoder
+scores against the winning chunk at PASSAGE_MIN_SCORE or more, the same bar a passage needs against
+the question: one rerank call for each chunk that is picked.
+
+The best MAX_SOURCES by rank are taken, without a minimum score (SCORE_THRESHOLD off): the reranker
+orders well, but its scores are too small to cut at. With it on, a passage needs PASSAGE_MIN_SCORE.
+If the question is searched in several versions (only when the first search found nothing), what
+they found is put in one order by reciprocal rank fusion over the versions, and the best
+REWRITE_SOURCES are taken.
 
 What a user may read is decided here, by the audience filter on every request.
 """
 
 import asyncio
-from collections import Counter
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from qdrant_client import AsyncQdrantClient, models
@@ -66,28 +71,38 @@ def fuse(rankings: list[list[str]], k: int = settings.RRF_K) -> list[str]:
 
 
 def accepted(found: list[tuple[Node, float]]) -> list[tuple[Node, float]]:
-    """The passages that score high enough."""
+    """The passages that score high enough; with SCORE_THRESHOLD off, all of them, best first (the
+    best MAX_SOURCES are taken by rank)."""
+    if not settings.SCORE_THRESHOLD:
+        return list(found)
     return [(node, score) for node, score in found if score >= settings.PASSAGE_MIN_SCORE]
 
 
-def accepted_by_versions(versions: list[list[tuple[Node, float]]]) -> list[tuple[Node, float]]:
-    """The same for several versions of one question, best first. A passage has its best score, and
-    the votes of enough versions replace a high one."""
+def fused_versions(versions: list[list[tuple[Node, float]]]) -> list[tuple[Node, float]]:
+    """The passages that passed in several versions of one question, in the order of reciprocal rank
+    fusion over the versions, each with its best score."""
     nodes: dict[str, Node] = {}
     best: dict[str, float] = {}
-    votes: Counter[str] = Counter()
-    for found in versions:
-        votes.update(node.id for node, _ in found[:settings.VOTE_TOP])
-        for node, score in found:
+    for passed in versions:
+        for node, score in passed:
             nodes[node.id] = node
             best[node.id] = max(score, best.get(node.id, 0.0))
-    passed = [i for i in nodes
-              if best[i] >= settings.PASSAGE_MIN_SCORE or votes[i] >= settings.MIN_VOTES]
-    return [(nodes[i], best[i]) for i in sorted(passed, key=best.__getitem__, reverse=True)]
+    order = fuse([[node.id for node, _ in passed] for passed in versions])
+    return [(nodes[i], best[i]) for i in order]
 
 
-def with_neighbours(node: Node, budget: int, used: list[Node]) -> list[Node]:
-    """A chunk with the chunks next to it in its section, in reading order."""
+def neighbours_of(node: Node) -> list[Node]:
+    """The chunks next to a chunk in its section, up to NEIGHBOURS on each side."""
+    if node.type != "chunk":
+        return []
+    at = next(i for i, s in enumerate(node.siblings) if s.id == node.id)
+    return [node.siblings[i] for d in range(1, settings.NEIGHBOURS + 1) for i in (at - d, at + d)
+            if 0 <= i < len(node.siblings)]
+
+
+def with_neighbours(node: Node, budget: int, used: list[Node],
+                    keep: Callable[[Node], bool] = lambda _: True) -> list[Node]:
+    """A chunk with the chunks next to it in its section that keep() accepts, in reading order."""
     if node.type != "chunk":
         return [node]
     at = next(i for i, s in enumerate(node.siblings) if s.id == node.id)
@@ -98,36 +113,56 @@ def with_neighbours(node: Node, budget: int, used: list[Node]) -> list[Node]:
             if not 0 <= i < len(node.siblings):
                 continue
             neighbour = node.siblings[i]
-            if neighbour.token_count <= budget and not any(neighbour.related(u) for u in used):
+            if (neighbour.token_count <= budget and not any(neighbour.related(u) for u in used)
+                    and keep(neighbour)):
                 parts[i] = neighbour
                 budget -= neighbour.token_count
     return [parts[i] for i in sorted(parts)]
 
 
-def pick_sources(reranked: list[tuple[Node, float]]) -> list[Source]:
-    """The best matches that fit the context, without overlapping text."""
+async def pick_sources(reranked: list[tuple[Node, float]],
+                       score_neighbours: Callable[[Node, list[Node]], Awaitable[dict[str, float]]] | None = None,
+                       most: int = settings.MAX_SOURCES) -> list[Source]:
+    """The best matches that fit the context, without overlapping text. With score_neighbours (the
+    cross-encoder's scores of a chunk's neighbours against the chunk, by node id), a neighbour comes
+    only with PASSAGE_MIN_SCORE or more; without it, every neighbour comes."""
     chosen: list[Source] = []
     used: list[Node] = []  # every node whose text is already in a source
     budget = settings.CONTEXT_MAX_TOKENS
     for node, score in reranked:
-        if len(chosen) == settings.MAX_SOURCES:
+        if len(chosen) == most:
             break
         if node.token_count > budget or any(node.related(u) for u in used):
             continue
-        parts = with_neighbours(node, budget, used)
+        neighbours = neighbours_of(node)
+        if score_neighbours is None or not neighbours:
+            parts = with_neighbours(node, budget, used)
+        else:
+            scores = await score_neighbours(node, neighbours)
+            parts = with_neighbours(
+                node, budget, used, lambda n, s=scores: s.get(n.id, 0.0) >= settings.PASSAGE_MIN_SCORE)
         budget -= sum(p.token_count for p in parts)
         used += parts
         chosen.append(
             Source(
                 number=len(chosen) + 1,
                 node=node,
-                text="\n\n".join(p.text for p in parts),
+                text="\n\n".join(p.full_text for p in parts),
                 node_ids=tuple(p.id for p in parts),
                 pages=tuple(sorted({page for p in parts for page in p.pages})),
                 score=score,
             )
         )
     return chosen
+
+
+def cited_source(number: int, node: Node) -> Source:
+    """A source of an answer given before, under the number it has in that answer."""
+    parts = with_neighbours(node, settings.CONTEXT_MAX_TOKENS, [])
+    return Source(
+        number=number, node=node, text="\n\n".join(p.full_text for p in parts),
+        node_ids=tuple(p.id for p in parts), pages=tuple(sorted({page for p in parts for page in p.pages})),
+        score=1.0)
 
 
 def passages_of(found: Candidates) -> list[PassageLog]:
@@ -192,6 +227,11 @@ class Retriever:
             return []
         vector = models.SparseVector(indices=q.indices, values=q.values)
         return await self._search(vector, settings.BM25_VECTOR, role)
+
+    async def neighbour_scores(self, chunk: Node, neighbours: list[Node]) -> dict[str, float]:
+        """The cross-encoder's scores of a chunk's neighbours against the chunk itself, by node id."""
+        scores = await self.services.rerank(chunk.rerank_text, [n.rerank_text for n in neighbours])
+        return {neighbours[i].id: score for i, score in scores}
 
     async def search(self, question: str, role: str, name: str = "question") -> Candidates:
         """Every passage found is logged under this name, with its rank at each stage."""
