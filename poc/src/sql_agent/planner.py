@@ -1,8 +1,9 @@
 """What happens to a question before the agent starts.
 
     about_others for customers only, before the plan: does it ask about other customers?
-    plan         question + names and purpose of every table -> what to look up (always at
-                 least one thing, at most MAX_LOOKUPS), and the candidate tables
+    plan         question + names and purpose of every table and their links -> can it be
+                 answered by reading them (no: code refuses), what to look up (always at least
+                 one thing, at most MAX_LOOKUPS), and the candidate tables
     more_tables  the same choice again, for a table the agent turned out to miss
 
 Each LLM call has a context of its own, so the agent never sees the tables that were not
@@ -34,11 +35,14 @@ class Plan(BaseModel):
     lookups: list[str] = []  # what each query finds; always at least one when it comes from plan()
     how: list[str] = []  # per lookup: its tables and measure, for the agent
     tables: list[str] = []
+    refusal: str = ""  # write_request or not_in_database: code answers, the agent doesn't run
 
 
 class Planned(BaseModel):
     """What the LLM gave make_plan. A lookup given as plain text has no tables or measure."""
 
+    answerable: bool = True
+    reason: str = "none"
     lookups: list[LookupPlan | str] = []
 
 
@@ -58,6 +62,8 @@ async def plan(run: RunContext, config: RunnableConfig) -> Plan:
         planned = Planned.model_validate(args)
     except ValidationError:
         return Plan(lookups=[run.question])
+    if not planned.answerable and planned.reason in ("write_request", "not_in_database"):
+        return Plan(lookups=[run.question], refusal=planned.reason)
     items = [LookupPlan(find=x) if isinstance(x, str) else x for x in planned.lookups]
     items = [x for x in items if x.find.strip()][:settings.MAX_LOOKUPS]
     if not items or any(PLACEHOLDER.search(x.find) for x in items):

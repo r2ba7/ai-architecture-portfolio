@@ -169,7 +169,9 @@ class SqlAgent:
                 plan = await planner.plan(mine, config)
                 if len(plan.lookups) > 1:
                     mine = broad(mine)
-                reports = [await self._answer(mine, plan, config), *reports]
+                # The plan can tell that reading the database won't answer it: then code does.
+                part = refuse(mine.question, plan.refusal) if plan.refusal else await self._answer(mine, plan, config)
+                reports = [part, *reports]
             answer, status = join(reports)
         except Exception as e:
             emit(self.hooks, "on_error", run_id, e)
@@ -302,9 +304,14 @@ def topics_of(question: str) -> list[str]:
 
 
 def refuse_other_customers(question: str) -> PartReport:
+    return refuse(question, "other_customer_data")
+
+
+def refuse(question: str, reason: str) -> PartReport:
+    """A question that is not passed on to the agent: refused, or not in the database."""
     return PartReport(
-        question=question, tables=[], status="refused", answer=REFUSALS["other_customer_data"],
-        queries=[], answered_by="agent", verdict="no_verdict", started_at=time.time())
+        question=question, tables=[], status="unanswerable" if reason == "not_in_database" else "refused",
+        answer=REFUSALS[reason], queries=[], answered_by="agent", verdict="no_verdict", started_at=time.time())
 
 
 def is_final(report: PartReport) -> bool:

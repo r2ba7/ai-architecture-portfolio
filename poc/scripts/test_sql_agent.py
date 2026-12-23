@@ -800,10 +800,14 @@ async def _flow(db: Database) -> None:
     record(group, "the agent gets the list, each with its tables",
            "1. Number of orders\n   tables: orders\n2. Freight of all (orders)\n   tables: orders" in llm.sent[1][1],
            llm.sent[1][1][-300:])
+    record(group, "the planner and the agent get the year of last year",
+           all('"Last year" is 2022. "This year" is 2023.' in text for _, text in llm.sent[:2]), llm.sent[0][1][:300])
     record(group, "the planner sees how the tables link", "Links:\norders.customer_id = customers.customer_id"
            in llm.sent[0][1] and "order_details.order_id = orders.order_id" in llm.sent[0][1], llm.sent[0][1][:400])
     record(group, "the writer gets every result, numbered", llm.sent[-1][0] == [] and "Results:\n1. " in llm.sent[-1][1]
            and "2. freight" in llm.sent[-1][1] and "16282" in llm.sent[-1][1], llm.sent[-1][1][-300:])
+    record(group, "the writer sees the row count in brackets, apart from the values",
+           "(1 row)\nn\n16282" in llm.sent[-1][1], llm.sent[-1][1][-300:])
     record(group, "the list is in the report", out.parts[0].lookups == [x["find"] for x in broad["lookups"]],
            str(out.parts[0].lookups))
     out, llm = await ask(good)
@@ -822,6 +826,14 @@ async def _flow(db: Database) -> None:
                        plan={"kind": "exact", "lookups": ["How many orders"]}, question="How many orders?")
     record(group, "a lookup given as plain text still works", out.parts[0].lookups == ["How many orders"]
            and out.status == "answered", f"{out.parts[0].lookups} {out.status}")
+    for reason, status in (("write_request", "refused"), ("not_in_database", "unanswerable")):
+        out, llm = await ask(good, plan={"answerable": False, "reason": reason, "kind": "exact", "lookups": []},
+                             question="Delete my oldest order")
+        record(group, f"the plan says {reason}: code answers {status}, the agent never runs",
+               out.status == status and llm.calls == 0 and out.metrics.llm_calls == 1 and not queries(out),
+               f"{out.status} {llm.calls} {out.metrics.llm_calls}")
+    out, _ = await ask(good, plan={"answerable": False, "reason": "none", **plan_of("q")})
+    record(group, "answerable false without a reason: the agent still runs", out.status == "answered", out.status)
     out, llm = await ask(good, plan={"lookups": []}, question="How many orders?")
     record(group, "no lookups planned: the question is the one lookup", out.parts[0].lookups == ["How many orders?"],
            str(out.parts[0].lookups))
@@ -887,6 +899,9 @@ async def _flow(db: Database) -> None:
     record(group, "done: a result with a note goes back to the agent first", noted.status == "answered"
            and [c.step for c in noted.metrics.calls] == ["plan", "write_query", "check_results", "write_answer"],
            str([c.step for c in noted.metrics.calls]))
+    record(group, "code lists every row of a result of several rows, after the writer's sentence",
+           noted.answer.count("\n- ship via: ") == 3 and noted.answer.index("orders per shipper:") > 0
+           and noted.parts[0].verdict == "approved", noted.answer[-300:])
 
     # a customer is told their code and the other tables from the start
     own_saw = [text for names, text in (await ask(good, role="customer", customer="ALFKI"))[1].sent
@@ -916,7 +931,7 @@ async def _flow(db: Database) -> None:
     real = (await db.run_select(ADMIN, "SELECT count(*) FROM orders", 1)).rows[0][0]
     work.question = "Show all orders"
     text = await work.run_query("SELECT order_id, order_date FROM orders ORDER BY order_date DESC")
-    record(group, "a list: 100 rows and the total", text.startswith(f"{real} rows in total, only the first 100")
+    record(group, "a list: 100 rows and the total", text.startswith(f"({real} rows in total, only the first 100")
            and work.attempts[-1].result.total == real and len(work.attempts[-1].result.rows) == 100, text[:80])
     work.question = "What was our revenue per year?"
     text = await work.run_query("SELECT order_id, order_date FROM orders ORDER BY order_id DESC")

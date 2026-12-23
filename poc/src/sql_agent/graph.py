@@ -25,6 +25,8 @@ It always ends: LLM calls, steps, queries, tokens, repairs, nudges and time are 
 import asyncio
 import re
 import time
+from datetime import datetime, time as dt_time
+from decimal import Decimal
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypedDict
@@ -348,7 +350,41 @@ async def write(state: State, runtime: Run, config: RunnableConfig) -> State:
         return {"writing": writing, "draft": "", "problem": "no time or LLM calls left"}
     if run.calls[-1].finish_reason == "length":
         return {"writing": writing, "draft": "", "problem": "its output was cut off"}
-    return {"writing": [*writing, message], "draft": message.text.strip(), "problem": ""}
+    draft = message.text.strip()
+    lists = result_lists(run.work)
+    if draft and lists:
+        draft = f"{draft}\n\n{lists}"
+    return {"writing": [*writing, message], "draft": draft, "problem": ""}
+
+
+def result_lists(work: Workspace) -> str:
+    """Every result of several rows as a "- " list of the rows the writer saw. Code writes it, so no row
+    is left out; the writer only writes the sentences."""
+    blocks = []
+    for a in latest_results(work):
+        rows = a.result.rows
+        if len(rows) < 2:
+            continue
+        shown = rows if len(rows) <= settings.MAX_LLM_ROWS else rows[:settings.LONG_RESULT_ROWS]
+        total = a.result.total or len(rows)
+        title = a.purpose.strip() or "Rows"
+        if len(shown) < total:
+            title += f" (the first {len(shown)} of {total})"
+        lines = [f"{title}:"] + ["- " + ", ".join(f"{c.replace('_', ' ')}: {_plain(v)}" for c, v in zip(a.result.columns, row))
+                                 for row in shown]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _plain(value: object) -> str:
+    """A value as the user reads it: money to 2 decimals, a date without a midnight time."""
+    if isinstance(value, bool) or value is None:
+        return "none" if value is None else str(value)
+    if isinstance(value, float | Decimal):
+        return f"{float(value):.2f}".removesuffix(".00")
+    if isinstance(value, datetime):
+        return value.date().isoformat() if value.time() == dt_time() else value.isoformat(sep=" ", timespec="seconds")
+    return " ".join(str(value).split())
 
 
 def check(state: State, runtime: Run) -> State:

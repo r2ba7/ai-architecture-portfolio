@@ -87,7 +87,7 @@ COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
     "order_details": (
         "Order lines: one row per product in an order, so an order has several rows. What was sold: "
         "product, units, price, discount. No date or customer: those are in orders (join on order_id). "
-        "Line amount (sales, revenue, order total) = unit_price * quantity * (1 - discount)", {
+        "There is no amount column: sales (revenue, order total) = unit_price * quantity * (1 - discount)", {
             "order_id": "order number, e.g. 10248",
             "product_id": "number of the product, e.g. 11",
             "unit_price": "price per unit charged on this order in dollars, e.g. 14",

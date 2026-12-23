@@ -377,7 +377,7 @@ def render(result: QueryResult, max_rows: int = settings.MAX_LLM_ROWS,
         count = f"More than {len(result.rows)} rows (cut off; use COUNT or SUM for totals)"
     if len(shown) < len(result.rows):
         count += f", first {len(shown)} shown"
-    lines = [count, " | ".join(result.columns)]
+    lines = [f"({count})", " | ".join(result.columns)]  # in brackets: never read as a value
     lines += [" | ".join(_cell(v, max_cell) for v in row) for row in shown]
     return "\n".join(lines)
 
@@ -403,6 +403,11 @@ class LookupPlan(BaseModel):
 
 @tool
 def make_plan(
+    answerable: Annotated[bool, Field(description=(
+        "Can it be answered by reading these tables? false only for a request to change something, or "
+        "for information no table holds"))],
+    reason: Annotated[Literal["write_request", "not_in_database", "none"], Field(description=(
+        "Why it can't be answered; none if answerable"))],
     kind: Annotated[Kind, Field(description=(
         "exact: asks for one certain fact, list or action. several: names two or more things to see, or is a "
         "numbered list. comparison: compares things. open: an overview, analysis, report, summary, "
