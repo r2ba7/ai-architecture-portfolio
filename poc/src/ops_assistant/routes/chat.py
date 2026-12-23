@@ -4,8 +4,10 @@ The role and customer_id come from the verified login token, never from the requ
 they decide which documents may be searched and which rows of the sales database are visible.
 
 The answer is streamed as one JSON object per line: {"type": "progress"} for each step,
-{"type": "text"} pieces while it is written, then {"type": "done"} with the final reply and its
-sources, or {"type": "error"}.
+{"type": "memory"} with what was recalled for the message and {"type": "step"} when a step has
+ended, with what it did and the full prompt of an LLM call (both for the debug panel, roles in
+DEBUG_PANEL_ROLES), {"type": "text"} pieces while it is written, then {"type": "done"} with the
+final reply and its sources, or {"type": "error"}. The full prompts are only passed on, never saved.
 
 Every finished turn is saved with its logs, also refused, blocked and failed ones. The last event
 carries the conversation_id to continue with (null if a new conversation could not be saved) and
@@ -25,7 +27,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from monitoring.track import headers, new_message
-from sql_agent.schemas import PartReport
+from sql_agent.schemas import PartReport, PlotData
 
 from .. import background, conversations, flow, logs, memory, similar
 from ..auth import User, current_user
@@ -36,6 +38,9 @@ from ..versions import add_versions, behind_answer
 
 # What the turn itself keeps of the answer; everything else is in its logs.
 METADATA = ("outcome", "parts", "guard_score", "timings_ms")
+# Who gets the debug panel: the recalled memory, and every step with its prompts. Everyone while
+# debugging; later employees and admins only.
+DEBUG_PANEL_ROLES = frozenset({"admin", "employee", "customer"})
 SAVE_TIMEOUT_S = 5  # the user waits for this, so a broken database must not hold the answer back
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -67,11 +72,15 @@ class ChatResponse(BaseModel):
     reply: str
     sources: list[ChatSource] = []
     database: list[PartReport] = []  # staff only: the queries and checks behind an orders answer
+    # Charts of the results an orders answer is based on (sql_agent/plot.py), for every role: only
+    # numbers of rows this user may see. Shown with the fresh answer only, never saved.
+    plots: list[PlotData] = []
 
 
 def visible_reply(result: dict[str, Any], user: User) -> ChatResponse:
     """What this user may see of a result."""
     reply = ChatResponse.model_validate(result)
+    reply.plots = [plot for part in reply.database for plot in part.plots]
     if user.role == "customer":
         reply.database = []  # customers don't need to see table and column names
     return reply
@@ -148,8 +157,19 @@ async def answer_and_save(
     flow.received(user.role, message, conversation_id)
     try:
         yield line({"type": "progress", "stage": "recall", "part": 1, "parts": 1})
+        if await memory.needs_compaction(user, conversation_id):  # the message waits for it
+            yield line({"type": "progress", "stage": "compact", "part": 1, "parts": 1})
+            await memory.compact(user, conversation_id)
         remembered = await memory.recall(user, conversation_id)
+        debug = user.role in DEBUG_PANEL_ROLES
+        if debug:
+            yield line({"type": "memory", "facts": remembered.get("facts", []),
+                        "earlier": remembered.get("earlier", ""), "turns": remembered.get("turns", [])})
         async for event in ask(message, remembered, user, conversation_id):
+            if event["type"] == "step":
+                if not debug:
+                    continue  # what happens inside is for the debug panel
+                add_versions([event.get("llm")])
             if event["type"] not in ("done", "error"):
                 yield line(event)
     except (asyncio.CancelledError, GeneratorExit):
@@ -162,7 +182,6 @@ async def answer_and_save(
     else:
         visible = {"detail": event["detail"]}
     if turn:
-        memory.update_later(user, UUID(saved_id))
         background.start(similar.remember(user, UUID(saved_id), turn, event.get("learned", [])))
     yield line({"type": event["type"], **visible, "conversation_id": saved_id, "turn": turn})
 

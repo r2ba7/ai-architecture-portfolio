@@ -57,7 +57,7 @@ from .retrieval import Retriever, Source, accepted, cited_source, fused_versions
 UNCONFIRMED = "\n\nNote: an automatic check could not confirm this answer."
 from .similar import Match
 from .state import PartState, show
-from .trace import llm_use, source_refs, trace
+from .trace import llm_use, prompt_log, source_refs, trace
 
 log = logging.getLogger("chat")
 
@@ -138,11 +138,12 @@ class DocumentAgent:
 
     async def _judge(self, earlier: str, question: str) -> tuple[Reusable, str]:
         prompt = prompts.SAME_ANSWER_PROMPT
+        messages = template(prompt).format_messages(earlier=earlier, question=question)
         with trace().step("llm", "compare", earlier=earlier, question=question) as step:
+            step.prompt = prompt_log(messages, self._one_letter, logprobs=True)
             try:
                 found, message = await judge_reuse(
-                    self._one_letter, template(prompt).format_messages(earlier=earlier, question=question),
-                    settings.ANSWER_MIN_SAME, TWO_LETTERS)
+                    self._one_letter, messages, settings.ANSWER_MIN_SAME, TWO_LETTERS)
             except LLMUnavailable as e:
                 raise ServiceError("LLM Gateway", e) from e
             step.llm = llm_use(message, prompt)

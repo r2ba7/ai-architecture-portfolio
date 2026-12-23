@@ -357,7 +357,7 @@ The Backend saves every finished turn, including refused, blocked and failed one
 |---|---|---|
 | `memory.conversations` | conversation | owner, times, rating, summary of its older turns |
 | `memory.conversation_history` | turn | question, answer, thumbs, totals (time, tokens, cost), versions of the documents, database, models and settings |
-| `memory.user_summaries` | user | summary of the previous conversations |
+| `memory.user_facts` | fact | what the user said about themselves (subject, fact, when it changed); at most 20 per user, latest wins |
 | `logs.steps` | step of a turn | guard, route, search, LLM call, check, SQL part or SQL query: input, output, time, tokens, cost |
 | `logs.retrieved_passages` | passage found | rank at each search stage, became a source or not, cited or not |
 | `logs.judgements` | judged turn | rationale, pass or fail, cause |

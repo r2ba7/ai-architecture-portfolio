@@ -30,6 +30,8 @@ def answered(conversation_id: UUID, role: str, metadata: dict[str, Any],
     exceeded = percent >= 100 or any(c.get("context_exceeded") for c in calls)
     tokens = totals["input_tokens"] + totals["output_tokens"]
     text = f"{outcome} in {seconds} s, {tokens:,} tokens, context window {percent}% full"
+    if (kv := totals.get("kv_cache_bytes_peak")) is not None:
+        text += f", KV cache {kv / 2 ** 20:.0f} MiB"
     if problem:
         text += f": {problem}"
     if exceeded:
@@ -45,6 +47,7 @@ def answered(conversation_id: UUID, role: str, metadata: dict[str, Any],
         seconds=seconds, path=path(steps), llm_calls=totals["llm_calls"],
         input_tokens=totals["input_tokens"], output_tokens=totals["output_tokens"],
         context_tokens=totals["context_tokens_peak"], context_percent=percent,
+        kv_cache_bytes=totals.get("kv_cache_bytes_peak"),
         fallback_model=fallback, failed_steps=[s["name"] for s in steps if s["error"]])
 
 

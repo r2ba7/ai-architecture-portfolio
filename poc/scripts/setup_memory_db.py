@@ -5,7 +5,7 @@ version kept here, is removed: Prometheus collects it now.
 
     memory.conversations         one row per conversation: owner, times, rating, summary
     memory.conversation_history  one row per turn: message, answer, thumbs, totals
-    memory.user_summaries        one row per user: summary of the previous conversations
+    memory.user_facts            one row per fact the user said about themselves (at most 20)
     logs.steps                   one row per step of a turn: search, LLM call, SQL query, ...
     logs.retrieved_passages      one row per passage a search found
     logs.judgements              one row per judged turn
@@ -16,7 +16,8 @@ Row-level security: the Backend's role `ops_app` only sees conversations of the 
 identity it sees nothing. The role is part of it, so an account whose role changes can't read
 answers it got with its old permissions.
 
-`ops_app` may read and add rows in `memory`, and change only times, ratings and summaries. In
+`ops_app` may read and add rows in `memory`, and change only times, ratings, summaries and
+facts; it may delete only facts (a user keeps at most 20). In
 `logs` it may only add rows, so nothing logged can reach a user through the Backend. The SQL
 agent's role has no access to either schema.
 
@@ -77,15 +78,20 @@ ALTER TABLE memory.conversation_history
     ADD COLUMN IF NOT EXISTS feedback TEXT CHECK (feedback IN ('up', 'down')),
     ADD COLUMN IF NOT EXISTS feedback_at TIMESTAMPTZ;
 
-CREATE TABLE IF NOT EXISTS memory.user_summaries (
+DROP TABLE IF EXISTS memory.user_summaries;
+
+CREATE TABLE IF NOT EXISTS memory.user_facts (
+    fact_id     BIGSERIAL PRIMARY KEY,
     username    TEXT NOT NULL,
     role        TEXT NOT NULL CHECK (role IN ('admin', 'employee', 'customer')),
     customer_id TEXT,
-    summary     TEXT NOT NULL,
+    subject     TEXT NOT NULL,                        -- a few words: "name", "job", "date format"
+    fact        TEXT NOT NULL,
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (username, role),
     CHECK ((role = 'customer') = (customer_id IS NOT NULL))
 );
+
+CREATE INDEX IF NOT EXISTS user_facts_owner_idx ON memory.user_facts(username, role, updated_at);
 
 CREATE SCHEMA IF NOT EXISTS logs;
 REVOKE ALL ON SCHEMA logs FROM PUBLIC;
@@ -150,6 +156,9 @@ CREATE TABLE IF NOT EXISTS logs.background_calls (
     cost_usd            NUMERIC(12, 8)
 );
 
+-- What the LLM gave back, to look into a wrong summary.
+ALTER TABLE logs.background_calls ADD COLUMN IF NOT EXISTS output JSONB;
+
 CREATE TABLE IF NOT EXISTS logs.retrieved_passages (
     conversation_id UUID NOT NULL,
     turn            INTEGER NOT NULL,
@@ -190,9 +199,9 @@ ALTER TABLE memory.conversations ADD CONSTRAINT conversations_rating_check CHECK
 DROP TABLE IF EXISTS logs.system_metrics;
 UPDATE memory.conversation_history SET metadata = metadata - 'peak' WHERE metadata ? 'peak';
 
-ALTER TABLE memory.user_summaries ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS owner_only ON memory.user_summaries;
-CREATE POLICY owner_only ON memory.user_summaries USING (
+ALTER TABLE memory.user_facts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS owner_only ON memory.user_facts;
+CREATE POLICY owner_only ON memory.user_facts USING (
     username = current_setting('app.username', true)
     AND role = current_setting('app.role', true)
     AND customer_id IS NOT DISTINCT FROM NULLIF(current_setting('app.customer_id', true), '')
@@ -223,7 +232,8 @@ GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA memory TO {app};
 GRANT UPDATE (last_active_at, ended_at, remembered_at, rating, rated_at, summary, summary_until)
     ON memory.conversations TO {app};
 GRANT UPDATE (feedback, feedback_at) ON memory.conversation_history TO {app};
-GRANT UPDATE (summary, updated_at) ON memory.user_summaries TO {app};
+GRANT UPDATE (subject, fact, updated_at), DELETE ON memory.user_facts TO {app};
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA memory TO {app};
 GRANT INSERT ON logs.steps, logs.retrieved_passages, logs.background_calls TO {app};
 """
 

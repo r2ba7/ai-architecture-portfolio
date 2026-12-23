@@ -58,8 +58,16 @@ REWRITE_SOURCES = int(os.getenv("REWRITE_SOURCES", "5"))  # passages taken after
 SECTION_MAX_TOKENS = int(os.getenv("SECTION_MAX_TOKENS", "1500"))
 CONTEXT_MAX_TOKENS = int(os.getenv("CONTEXT_MAX_TOKENS", "3000"))  # all sources together
 
+# The memory (past.py): highlight lines of the user's conversations, one vector each. The input agent
+# fetches them by topic and/or time, up to this many tokens. Similarity counts half after HALF_LIFE days.
+SUMMARIES_COLLECTION = os.getenv("SUMMARIES_COLLECTION", "conversation_summaries")  # one point per conversation
+MEMORY_HALF_LIFE_DAYS = float(os.getenv("MEMORY_HALF_LIFE_DAYS", "180"))  # recency only breaks near-ties
+MEMORY_CANDIDATES = int(os.getenv("MEMORY_CANDIDATES", "20"))  # closest summaries, ranked with the decay
+
 # Questions answered before, to reuse the way to their answer (similar.py)
 QUESTIONS_COLLECTION = os.getenv("QUESTIONS_COLLECTION", "answered_questions")
+# The questions the tests use, for question drift (drift.py, scripts/index_test_questions.py).
+TEST_QUESTIONS_COLLECTION = os.getenv("TEST_QUESTIONS_COLLECTION", "test_questions")
 EMBEDDING_DIM = ingestion_settings.EMBEDDING_DIM
 SIMILAR_CANDIDATES = int(os.getenv("SIMILAR_CANDIDATES", "5"))  # closest ones, for the cross-encoder
 SIMILAR_MIN_COSINE = float(os.getenv("SIMILAR_MIN_COSINE", "0.6"))
@@ -77,10 +85,9 @@ INGESTION_URL = ingestion_settings.INGESTION_URL  # which documents are live, wi
 # Which input flow runs after the guard: "agent" (input_agent.py), or "one_step" (one_step.py), kept
 # to compare the two on the same tests.
 INPUT_FLOW = os.getenv("INPUT_FLOW", "agent")
-# The input agent (input_agent.py): every message after the guard. Past these limits the router
-# takes the message as it is: the documents and database steps still need their time after it.
-INPUT_AGENT_MAX_CALLS = int(os.getenv("INPUT_AGENT_MAX_CALLS", "3"))
-INPUT_AGENT_MAX_S = float(os.getenv("INPUT_AGENT_MAX_S", "6"))
+# The input agent (input_agent.py): every message after the guard. No time limit, only this many
+# calls: if it hasn't finished by then, what is left of the message is discarded with a reply.
+INPUT_AGENT_MAX_CALLS = int(os.getenv("INPUT_AGENT_MAX_CALLS", "5"))
 INPUT_AGENT_MAX_TOKENS = int(os.getenv("INPUT_AGENT_MAX_TOKENS", "600"))
 # Qwen's thinking phase for the agent: off unless tried. It needs room for the thinking itself.
 INPUT_AGENT_THINKING = os.getenv("INPUT_AGENT_THINKING", "false").lower() == "true"

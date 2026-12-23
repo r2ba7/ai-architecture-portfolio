@@ -30,12 +30,17 @@ class Part(BaseModel):
     question: str
     heading: str
     place: Place
+    # The user's whole question, if this is one half of a question that needs both the sales database
+    # and the documents (one_step.py). Empty otherwise.
+    goal: str = ""
     probability: float | None = None  # of the router's own choice
     provider: str | None = None  # the LLM that made it
     topics: int = 1  # how many of the message's topics it holds
     # A similar question from the past. Not returned: it may come from another user.
     match: Match | None = Field(default=None, exclude=True)
     ask: str = ""  # the question back to the user, for "clarify"
+    reply: str = ""  # the input agent's own reply, for "other": small talk, memory, or why it is discarded
+    discarded: bool = False  # the input agent discarded it: never remembered
     asks_for: str = ""  # what it asks for: product, order, customer, supplier, shipper, employee or date
     shortcut: Shortcut | None = None
     reuse: Reusable | None = None  # how much that question is like this one
@@ -54,6 +59,7 @@ class PartState(TypedDict, total=False):
     memory: Memory
     match: Match | None
     ask: str  # for "clarify"
+    given: str  # for "other": the input agent's reply, if it wrote one
     # document agent
     verdict: Literal["full", "part", "none"]  # do the sources answer the question?
     missing: str  # what they don't answer

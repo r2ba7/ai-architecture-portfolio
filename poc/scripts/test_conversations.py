@@ -290,9 +290,9 @@ async def test_database(cid: str) -> None:
     check("the Backend can't delete", await denied("DELETE FROM memory.conversations", ALFKI))
     for table in ("steps", "retrieved_passages", "background_calls", "judgements"):
         check(f"the Backend can't read logs.{table}", await denied(f"SELECT 1 FROM logs.{table}"))
-    check("a user's summary is hidden from others", await denied(
-        "INSERT INTO memory.user_summaries (username, role, customer_id, summary) "
-        "VALUES ('test-alfki', 'customer', 'ALFKI', 'x')"))
+    check("a user's facts are hidden from others", await denied(
+        "INSERT INTO memory.user_facts (username, role, customer_id, subject, fact) "
+        "VALUES ('test-alfki', 'customer', 'ALFKI', 'x', 'x')"))
     tables = rows(
         "SELECT schemaname || '.' || tablename, has_any_column_privilege("
         "'ops_sql_agent', schemaname || '.' || tablename, 'SELECT, INSERT, UPDATE') "
@@ -586,7 +586,7 @@ async def test_failures(a: httpx.AsyncClient, employee: httpx.AsyncClient, cid: 
 
 def clean_up() -> None:
     with superuser() as conn:
-        conn.execute("DELETE FROM memory.user_summaries WHERE username = ANY(%s)",
+        conn.execute("DELETE FROM memory.user_facts WHERE username = ANY(%s)",
                      ([u.username for u in (ALFKI, ANATR, EMPLOYEE, ADMIN)],))
         ids = [UUID(c) for c in created]
         conn.execute("DELETE FROM memory.conversations WHERE conversation_id = ANY(%s)", (ids,))

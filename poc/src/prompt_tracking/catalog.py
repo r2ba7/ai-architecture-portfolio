@@ -7,6 +7,7 @@ database errors), document passages, and the fixed replies that go to the user w
 import json
 
 from chat.document_agent import ANSWER, REWRITE, VERIFY_ANSWER
+from chat.facts import FIND_FACTS, SAME_SUBJECT
 from chat.one_step import ONE_STEP
 from chat.memory import CLARIFY, CONVERSATION_ANSWER, REWRITE_MESSAGE, SPLIT, SUMMARIZE
 from chat.combine import COMBINE  # with its output, as the step sends it
@@ -28,6 +29,7 @@ EMBEDDING_QUERY = Prompt(
 
 PROMPTS = (
     INPUT_AGENT_PROMPT, ONE_STEP, REWRITE_MESSAGE, SPLIT, ROUTE_PROMPT, CLARIFY, CONVERSATION_ANSWER, SUMMARIZE,
+    FIND_FACTS, SAME_SUBJECT,
     SAME_ANSWER_PROMPT, COMBINE, REWRITE, ANSWER, VERIFY_ANSWER,
     SCOPE, SAME_QUERY, PLAN, MORE_TABLES, AGENT, WRITE,
     DESCRIBE, SCORE, CAUSE, DECISION_SCOPE, EMBEDDING_QUERY,

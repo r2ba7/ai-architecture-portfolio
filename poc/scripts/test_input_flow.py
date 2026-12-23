@@ -15,7 +15,10 @@ storage/logs/input-flow-results.jsonl. The test users' conversations are deleted
 
 Needs every service and the Backend running. Run from poc/:
 
-    uv run --no-sync python -X utf8 scripts/test_input_flow.py
+    uv run --no-sync python -X utf8 scripts/test_input_flow.py [--chats N]
+
+--chats N runs only the first N chats. Each message's steps (logs.steps) are saved with it, so the
+results show which components ran and any step with an error.
 """
 
 import asyncio
@@ -28,6 +31,7 @@ from pathlib import Path
 
 import httpx
 import psycopg
+from qdrant_client import QdrantClient, models
 from evalset import EvalSet
 from progress import Progress
 
@@ -48,7 +52,7 @@ SUMMARY = POC / "storage" / "logs" / "input-flow-test.txt"
 BACKEND_URL = "http://127.0.0.1:8000"
 CHAT_URL = f"http://127.0.0.1:{chat_settings.CHAT_PORT}"
 PREFIX = "test-input-flow-"  # no real user has such a name
-PLACES = {"documents": "documents", "database": "orders", "conversation": "memory", "other": "other"}
+PLACES = {"documents": "documents", "database": "orders", "conversation": "other", "other": "other"}
 
 
 def database() -> psycopg.Connection:
@@ -114,6 +118,16 @@ async def send(http: httpx.AsyncClient, message: str, conversation_id: str | Non
     return json.loads(r.text.splitlines()[-1])
 
 
+def saved_track(conversation_id: str, turn: int) -> list[dict]:
+    """Every step behind the answer, in order: which components ran, their errors, a short output."""
+    with database() as conn:
+        rows = conn.execute("SELECT kind, name, duration_ms, error, output FROM logs.steps "
+                            "WHERE conversation_id = %s AND turn = %s ORDER BY step",
+                            (conversation_id, turn)).fetchall()
+    return [{"kind": k, "name": n, "ms": ms, "error": e, "output": json.dumps(o, ensure_ascii=False)[:400]}
+            for k, n, ms, e, o in rows]
+
+
 def saved_turn(conversation_id: str, turn: int) -> dict:
     with database() as conn:
         row = conn.execute("SELECT metadata FROM memory.conversation_history "
@@ -140,6 +154,7 @@ async def run_chat(rows: list[dict], progress: Progress, failed: list[int], ids:
                 ids.append(event["conversation_id"])
             conversation_id = event.get("conversation_id") or conversation_id
             metadata = saved_turn(conversation_id, event["turn"]) if event.get("turn") else {}
+            track = saved_track(conversation_id, event["turn"]) if event.get("turn") else []
             outcome, parts = metadata.get("outcome", "failed"), metadata.get("parts", [])
             reply = event.get("reply") or event.get("detail", "")
             wrong = check(row, outcome, parts, reply) if event["type"] == "done" else [
@@ -152,6 +167,7 @@ async def run_chat(rows: list[dict], progress: Progress, failed: list[int], ids:
                                           "topics": p.get("topics", 1), "probability": p.get("probability")}
                                          for p in parts],
                            "reply": reply},
+                "track": track,
                 "wrong": wrong,
             })
     return results
@@ -163,7 +179,12 @@ def cleanup(ids: list[str]) -> None:
             http.delete(f"{CHAT_URL}/answered/{conversation_id}").raise_for_status()
     with database() as conn:
         conn.execute("DELETE FROM memory.conversations WHERE username LIKE %s", (PREFIX + "%",))
-        conn.execute("DELETE FROM memory.user_summaries WHERE username LIKE %s", (PREFIX + "%",))
+        conn.execute("DELETE FROM memory.user_facts WHERE username LIKE %s", (PREFIX + "%",))
+    # The highlights the Chat Service saved for fetch_memories.
+    qdrant = QdrantClient(url=chat_settings.QDRANT_URL)
+    for conversation_id in ids:
+        qdrant.delete(chat_settings.SUMMARIES_COLLECTION, models.FilterSelector(filter=models.Filter(must=[
+            models.FieldCondition(key="conversation_id", match=models.MatchValue(value=conversation_id))])))
 
 
 def summary(results: list[dict]) -> tuple[str, int]:
@@ -185,10 +206,13 @@ def summary(results: list[dict]) -> tuple[str, int]:
         for place in set(places) - {"clarify", "either"}:
             kinds[place].append(r)
     right = sum(not r["wrong"] for r in results)
+    step_errors = [(r["id"], s["name"], s["error"]) for r in results for s in r["track"] if s["error"]]
+    lines_errors = [f"  [{i}] {name}: {error[:200]}" for i, name, error in step_errors]
     seconds = sorted(r["seconds"] for r in results)
     lines = [f"Input stage test on {QUESTIONS.name}: {score(results)}",
              *(f"  {kind:12} {score(group)}" for kind, group in sorted(kinds.items())),
-             f"time per message: median {seconds[len(seconds) // 2]} s, max {seconds[-1]} s", "", "misses:"]
+             f"time per message: median {seconds[len(seconds) // 2]} s, max {seconds[-1]} s", "",
+             f"steps with an error: {len(step_errors)}", *lines_errors, "", "misses:"]
     for r in results:
         if r["wrong"]:
             asked = " | ".join(f"{q['place']}: {q['ask'] or q['question']}" for q in r["actual"]["questions"])
@@ -209,7 +233,10 @@ async def main() -> bool:
     chats: dict[int, list[dict]] = defaultdict(list)
     for row in data.rows:
         chats[row["chat"]].append(row)
-    progress = Progress("Input stage", len(data.rows))
+    if "--chats" in sys.argv:  # only the first chats, for a short run
+        keep = sorted(chats)[:int(sys.argv[sys.argv.index("--chats") + 1])]
+        chats = defaultdict(list, {c: chats[c] for c in keep})
+    progress = Progress("Input stage", sum(len(rows) for rows in chats.values()))
     failed, ids, results = [0], [], []
     try:
         for chat in sorted(chats):  # one after the other: they share one GPU
@@ -222,7 +249,7 @@ async def main() -> bool:
     text, right = summary(results)
     SUMMARY.write_text(text + "\n", encoding="utf-8")
     print(text)
-    save_test_run("input-flow", model_settings.QWEN_MODEL_NAME,
+    save_test_run("input-flow", os.getenv("TEST_MODEL_LABEL", model_settings.QWEN_MODEL_NAME),
                   [ONE_STEP if chat_settings.INPUT_FLOW == "one_step" else INPUT_AGENT_PROMPT, ROUTE_PROMPT, CONVERSATION_ANSWER, COMBINE_PROMPT],
                   {"right": right, "total": len(results), "score": right / len(results)},
                   misses=[f"[{r['id']}] {r['message']}: {'; '.join(r['wrong'])}" for r in results if r["wrong"]],

@@ -2,12 +2,14 @@
 
 The steps of the graph add to the trace of their question. It is returned with the answer, and
 the Backend saves it (schema `logs`). Prompts are not recorded in full: each LLM call has the ID
-and fingerprint of its prompt, and the text of every version is in MLflow (prompt_tracking).
+and fingerprint of its prompt, and the text of every version is in MLflow (prompt_tracking). The
+messages as sent go only to the debug panel, with the step events of the stream (step_event).
 """
 
+import json
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -15,8 +17,8 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from langchain_core.messages import AIMessage
-from pydantic import BaseModel
+from langchain_core.messages import AIMessage, BaseMessage
+from pydantic import BaseModel, Field
 
 from prompt_tracking.prompt import Prompt
 from prompt_tracking.setup import setup
@@ -72,6 +74,9 @@ class StepLog(BaseModel):
     error: str | None = None
     llm: LLMUse | None = None
     passages: list[PassageLog] = []
+    # The messages an LLM call was sent and its settings. Only in the step events of the stream,
+    # for the debug panel: left out of the trace, so it is never saved.
+    prompt: dict[str, Any] | None = Field(default=None, exclude=True)
 
 
 class TraceOut(BaseModel):
@@ -85,6 +90,12 @@ class Trace:
         self.started_at = datetime.now(UTC)
         self._start = time.perf_counter()
         self.steps: list[StepLog] = []
+        # Told about every step once it has ended: the stream shows it in the debug panel.
+        self.on_step: Callable[[StepLog], None] | None = None
+
+    def _ended(self, entry: StepLog) -> None:
+        if self.on_step:
+            self.on_step(entry)
 
     def now_ms(self) -> int:
         return round((time.perf_counter() - self._start) * 1000)
@@ -101,6 +112,7 @@ class Trace:
             raise
         finally:
             entry.duration_ms = self.now_ms() - entry.started_ms
+            self._ended(entry)
 
     def keep(self, sources: "list[Source]") -> None:
         """These passages were chosen as sources, whichever search found them."""
@@ -119,6 +131,7 @@ class Trace:
         def offset(epoch: float) -> int:
             return max(0, round((epoch - self.started_at.timestamp()) * 1000))
 
+        before = len(self.steps)
         for call in result.metrics.calls:
             self.steps.append(StepLog(
                 kind="llm", name=f"sql_{call.node}", started_ms=offset(call.started_at),
@@ -138,12 +151,49 @@ class Trace:
                     input={"part": i, "purpose": query.purpose, "sql": query.sql},
                     output=query.model_dump(
                         mode="json", include={"columns", "rows", "row_count", "truncated"})))
+        for entry in sorted(self.steps[before:], key=lambda s: s.started_ms):
+            self._ended(entry)
 
     def finish(self, cited: "list[Source]") -> TraceOut:
         self._mark("cited", cited)
         return TraceOut(
             started_at=self.started_at, versions=versions(),
             steps=sorted(self.steps, key=lambda s: s.started_ms))
+
+
+# Steps whose whole output is shown in the details; of the others only the start of it.
+FULL_OUTPUT = {"input_agent", "similar_question"}
+SHORT_OUTPUT = 300  # characters
+
+
+def step_event(entry: StepLog) -> dict[str, Any]:
+    """One ended step for the stream, without passages, with its LLM numbers and full prompt."""
+    def shown(value: dict[str, Any]) -> dict[str, Any] | str:
+        return value if entry.name in FULL_OUTPUT \
+            else json.dumps(value, ensure_ascii=False, default=str)[:SHORT_OUTPUT]
+
+    return {"type": "step", "kind": entry.kind, "name": entry.name, "started_ms": entry.started_ms,
+            "duration_ms": entry.duration_ms, "error": entry.error, "input": shown(entry.input),
+            "output": shown(entry.output), "llm": entry.llm.model_dump(mode="json") if entry.llm else None,
+            "prompt": entry.prompt}
+
+
+def prompt_log(messages: list[BaseMessage], model: Any, **params: Any) -> dict[str, Any]:
+    """The messages of one LLM call, word for word, and the settings it was made with."""
+    sent = []
+    for message in messages:
+        item: dict[str, Any] = {"role": message.type, "content": str(message.text)}
+        if isinstance(message, AIMessage):
+            if message.tool_calls:
+                item["tool_calls"] = [{"name": c["name"], "args": c["args"]} for c in message.tool_calls]
+            if reasoning := message.additional_kwargs.get("reasoning_content"):
+                item["reasoning"] = reasoning
+        if message.type == "tool":
+            item["name"] = message.name
+        sent.append(item)
+    thinking = ((model.extra_body or {}).get("chat_template_kwargs") or {}).get("enable_thinking", False)
+    return {"messages": sent, "params": {
+        "temperature": model.temperature, "max_tokens": model.max_tokens, "thinking": thinking, **params}}
 
 
 _trace: ContextVar[Trace | None] = ContextVar("trace", default=None)

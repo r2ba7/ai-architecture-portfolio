@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from './api'
-import type { ChatSource, DatabasePart, DatabaseQuery, Step, User } from './api'
+import type { ChatSource, DatabasePart, DatabaseQuery, MemoryShown, PlotData, Step, StepDetail, User } from './api'
+import { Chart } from './Chart'
+import { DebugPanel } from './DebugPanel'
 import { DocumentsPanel } from './Documents'
 import { RateConversation, Thumbs } from './Feedback'
 import './App.css'
@@ -94,13 +96,17 @@ type Message = {
   text: string
   sources?: ChatSource[]
   database?: DatabasePart[]
+  plots?: PlotData[] // charts of an orders answer, only while the page is open
   steps?: Step[] // so far, while the answer is being made
+  details?: StepDetail[] // ended steps with what they did and their prompts: for the debug panel
+  memory?: MemoryShown // what was recalled for the question: for the debug panel
   turn?: number // once the answer is saved
 }
 
 /** What each step is called, and how full the bar is once it starts (a step count, not time). */
 const STAGES: Record<string, { label: string; percent: number }> = {
   recall: { label: 'Remembering our conversations', percent: 3 },
+  compact: { label: 'Compacting the conversation', percent: 5 },
   understand: { label: 'Understanding the question', percent: 8 },
   remember: { label: 'Looking in our conversations', percent: 60 },
   search_documents: { label: 'Searching the documents', percent: 20 },
@@ -118,25 +124,23 @@ const STAGES: Record<string, { label: string; percent: number }> = {
   combine: { label: 'Putting the answers together', percent: 95 },
 }
 
+/** The bar and the step being worked on: one line, for everyone. */
 function Progress({ steps: all }: { steps: Step[] }) {
   const steps = all.filter((s) => s.stage in STAGES)
   // Every part of the question gets an equal share. Never backwards, even when the agent has to
   // try again.
   const percent = Math.round(Math.max(0, ...steps.map(
     (s) => (100 * (s.part - 1) + STAGES[s.stage].percent) / s.parts)))
+  const now = steps.at(-1)
   return (
     <div className="progress-steps">
       <div className="bar" role="progressbar" aria-label="Answer progress" aria-valuenow={percent}
         aria-valuemin={0} aria-valuemax={100}>
         <div style={{ width: `${percent}%` }} />
       </div>
-      <ol aria-live="polite">
-        {steps.map((s, i) => (
-          <li key={i} className={i === steps.length - 1 ? 'active' : 'done'}>
-            {s.parts > 1 && `${s.part} of ${s.parts}: `}{STAGES[s.stage].label}
-          </li>
-        ))}
-      </ol>
+      <div className="now" aria-live="polite">
+        {now ? `${now.parts > 1 ? `${now.part} of ${now.parts}: ` : ''}${STAGES[now.stage].label}` : 'Starting'}
+      </div>
     </div>
   )
 }
@@ -222,6 +226,7 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
+  const [debugFor, setDebugFor] = useState<number | null>(null) // the answer shown in the debug panel
   const [conversationId, setConversationId] = useState<string | null>(null) // null: not started
   const [ending, setEnding] = useState<'new' | 'logout' | null>(null) // the rating is asked first
   const turns = messages.filter((m) => m.from === 'user').length
@@ -248,6 +253,7 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
     void endConversation()
     setMessages([])
     setConversationId(null)
+    setDebugFor(null)
   }
 
   function finish(next: 'new' | 'logout') {
@@ -268,12 +274,14 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
     if (!text || busy) return // one question at a time, or answers would mix
     setInput('')
     setMessages((m) => [...m, { from: 'user', text }, { from: 'bot', text: '' }])
+    // An open debug panel follows the newest answer.
+    if (debugFor !== null) setDebugFor(messages.length + 1)
     setBusy(true)
     const updateAnswer = (change: (answer: Message) => Message) =>
       setMessages((m) => [...m.slice(0, -1), change(m[m.length - 1])])
     let turn: number | undefined
     try {
-      const { reply, sources, database } = await api.chat(
+      const { reply, sources, database, plots } = await api.chat(
         text,
         conversationId,
         (step) => updateAnswer((a) => {
@@ -282,63 +290,80 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           // A new step after some text means that text is being replaced.
           return { ...a, text: '', steps: [...(a.steps ?? []), step] }
         }),
+        (memory) => updateAnswer((a) => ({ ...a, memory })),
+        (detail) => updateAnswer((a) => ({ ...a, details: [...(a.details ?? []), detail] })),
         (piece) => updateAnswer((a) => ({ ...a, text: a.text + piece })),
         (saved) => {
           setConversationId(saved.conversation_id)
           turn = saved.turn ?? undefined
         },
       )
-      updateAnswer(() => ({ from: 'bot', text: reply, sources, database, turn }))
+      updateAnswer((a) => ({ from: 'bot', text: reply, sources, database, plots, turn, details: a.details, memory: a.memory }))
     } catch (err) {
-      updateAnswer(() => ({ from: 'bot', text: `Error: ${(err as Error).message}` }))
+      updateAnswer((a) => ({
+        from: 'bot', text: `Error: ${(err as Error).message}`, details: a.details, memory: a.memory }))
     } finally {
       setBusy(false)
     }
   }
 
+  const debugged = debugFor !== null ? messages[debugFor] : undefined
   return (
-    <div className="chat">
-      <header>
-        <strong>Operations Assistant</strong>
-        <div className="header-right">
-          {/* Not while an answer is being made: it belongs to this conversation. */}
-          <button type="button" className="header-btn secondary" disabled={busy || turns === 0}
-            onClick={() => leave('new')}>
-            New conversation
-          </button>
-          {user.role === 'admin' && (
-            <button type="button" className="header-btn" onClick={() => setShowDocs(true)}>
-              Documents
+    <div className="chat-row">
+      <div className="chat">
+        <header>
+          <strong>Operations Assistant</strong>
+          <div className="header-right">
+            {/* Not while an answer is being made: it belongs to this conversation. */}
+            <button type="button" className="header-btn secondary" disabled={busy || turns === 0}
+              onClick={() => leave('new')}>
+              New conversation
             </button>
-          )}
-          <span className="muted">
-            {user.username} · {user.role}
-            <button className="link" onClick={() => leave('logout')}>Log out</button>
-          </span>
-          <ThemeToggle />
-        </div>
-      </header>
-      <main>
-        {messages.length === 0 && <div className="center muted">Ask a question to start.</div>}
-        {messages.map((m, i) => (
-          <div key={i} className={`bubble ${m.from}`}>
-            {m.text || <Progress steps={m.steps ?? []} />}
-            {!!m.sources?.length && <Sources sources={m.sources} />}
-            {!!m.database?.length && <DatabaseReport parts={m.database} />}
-            {conversationId && m.turn && <Thumbs conversationId={conversationId} turn={m.turn} />}
+            {user.role === 'admin' && (
+              <button type="button" className="header-btn" onClick={() => setShowDocs(true)}>
+                Documents
+              </button>
+            )}
+            <span className="muted">
+              {user.username} · {user.role}
+              <button className="link" onClick={() => leave('logout')}>Log out</button>
+            </span>
+            <ThemeToggle />
           </div>
-        ))}
-        <div ref={endRef} />
-      </main>
-      <form className="composer" onSubmit={send}>
-        <input placeholder="Type a message…" value={input} autoFocus
-          onChange={(e) => setInput(e.target.value)} />
-        <button disabled={busy || !input.trim()}>Send</button>
-      </form>
-      {ending && conversationId && (
-        <RateConversation conversationId={conversationId} onDone={() => finish(ending)} onCancel={() => setEnding(null)} />
+        </header>
+        <main>
+          {messages.length === 0 && <div className="center muted">Ask a question to start.</div>}
+          {messages.map((m, i) => (
+            <div key={i} className={`bubble ${m.from}`}>
+              {m.text || <Progress steps={m.steps ?? []} />}
+              {(!!m.details?.length || !!m.memory) && (
+                <button type="button" className={`link debug-toggle${debugFor === i ? ' active' : ''}`}
+                  onClick={() => setDebugFor(debugFor === i ? null : i)}>
+                  {debugFor === i ? 'Hide debug' : 'Debug'}
+                </button>
+              )}
+              {m.plots?.map((p, k) => <Chart key={k} plot={p} />)}
+              {!!m.sources?.length && <Sources sources={m.sources} />}
+              {!!m.database?.length && <DatabaseReport parts={m.database} />}
+              {conversationId && m.turn && <Thumbs conversationId={conversationId} turn={m.turn} />}
+            </div>
+          ))}
+          <div ref={endRef} />
+        </main>
+        <form className="composer" onSubmit={send}>
+          <input placeholder="Type a message…" value={input} autoFocus
+            onChange={(e) => setInput(e.target.value)} />
+          <button disabled={busy || !input.trim()}>Send</button>
+        </form>
+        {ending && conversationId && (
+          <RateConversation conversationId={conversationId} onDone={() => finish(ending)} onCancel={() => setEnding(null)} />
+        )}
+        {showDocs && <DocumentsPanel onClose={() => setShowDocs(false)} />}
+      </div>
+      {debugFor !== null && debugged && (
+        <DebugPanel question={messages[debugFor - 1]?.text ?? ''} steps={debugged.details ?? []}
+          memory={debugged.memory} onClose={() => setDebugFor(null)} />
       )}
-      {showDocs && <DocumentsPanel onClose={() => setShowDocs(false)} />}
     </div>
   )
 }

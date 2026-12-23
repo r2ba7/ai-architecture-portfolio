@@ -21,13 +21,10 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
 from . import settings
 from .parsing import Block, ParsedDocument, Section
-from .tokens import SPECIAL_TOKENS, count_tokens, tokenizer
+from .tokens import SPECIAL_TOKENS, count_tokens, splitter as _splitter
 
-SEPARATORS = ["\n\n", "\n", ". ", "? ", "! ", "; ", ", ", " ", ""]
 PATH_SEPARATOR = " > "
 MIN_BUDGET = 100  # a heading path leaving less room than this is an error
 NodeType = Literal["chunk", "section", "document"]
@@ -200,17 +197,6 @@ def _budget(path: list[str]) -> int:
 
 
 # --- splitting -------------------------------------------------------------------
-def _splitter(budget: int) -> RecursiveCharacterTextSplitter:
-    return RecursiveCharacterTextSplitter.from_huggingface_tokenizer(
-        tokenizer(),
-        chunk_size=budget,
-        chunk_overlap=min(settings.CHUNK_OVERLAP_TOKENS, budget // 4),
-        separators=SEPARATORS,
-        keep_separator="end",  # a sentence keeps its full stop
-        add_start_index=True,
-    )
-
-
 def split_section(blocks: list[Block], budget: int) -> list[_Piece]:
     if not blocks:
         return []

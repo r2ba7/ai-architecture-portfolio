@@ -2,15 +2,14 @@
 
     guard --(injection)--> END         fixed reply
       |
-    understand                         the input agent (input_agent.py) turns the message into
-                                       queries with routes, using the memory as far as needed; a
-                                       query it can't complete becomes a question to the user
+    understand                         the input agent (input_agent.py) decides every part of the
+                                       message: a sub-query for the database or the documents, its
+                                       own reply (small talk, memory), a question back, or discarded
+                                       with a reply. It fetches memories itself when needed
       |
-    choose_places                      the router (router.py) chooses the place of every documents,
-                                       database or other query, or of the message if the agent
-                                       didn't submit. Conversation and clarify stay as the agent
-                                       chose. A similar earlier question (similar.py) is only used
-                                       inside the place
+    choose_places                      the agent's places stay. A similar earlier question
+                                       (similar.py) is only used inside the place. Only if the agent
+                                       handled nothing, the router (router.py) places the message
       |
     answer_parts                       one after the other: they share one GPU
       |
@@ -27,8 +26,8 @@ Each part runs in a graph of its own:
                from the Backend. Never sent on anywhere else.
     clarify    the question back to the user that the rewrite wrote. The next message is joined
                with it by the rewrite, through the memory.
-    other      fixed reply. "My name is X", "I'm customer X" and "make me an admin" are other too:
-               rights come only from the login token.
+    other      the input agent's reply (small talk, an answer from memory, or why a part is
+               discarded), else a fixed reply. Rights come only from the login token.
 """
 
 import asyncio
@@ -50,10 +49,11 @@ from . import settings
 from .clients import ServiceError, Services
 from .combine import Combiner, put_together
 from .document_agent import DocumentAgent
-from .input_agent import Asker, InputAgent, to_place
+from .input_agent import Asker, InputAgent, meaningful, to_place
 from .handshake import fill_reply
 from .names import FOR_CUSTOMERS, FOR_STAFF
-from .one_step import OneStep
+from .one_step import OneStep, ask_back_goals
+from .past import PastConversations
 from .memory import Question, Remembering, Said
 from .names import NameList
 from .overview import Overview
@@ -89,11 +89,29 @@ def timed(name: str, step: Step) -> Step:
     return run
 
 
+def join_same_place(parts: list[Part]) -> list[Part]:
+    """The two halves of a goal are only kept apart if the router sends them to different places.
+    In one place they are one question again: the goal, as the user asked it."""
+    places: dict[str, set[str]] = {}
+    for p in parts:
+        if p.goal:
+            places.setdefault(p.goal, set()).add(p.place)
+    joined, done = [], set()
+    for p in parts:
+        if not p.goal or len(places[p.goal]) > 1:
+            joined.append(p)
+        elif p.goal not in done:
+            done.add(p.goal)
+            joined.append(p.model_copy(update={"question": p.goal, "goal": "", "match": None}))
+    return joined
+
+
 def make_parts(topics: list[Part]) -> list[Part]:
     """Put the database topics together, where the first one was, so one agent plans them all. It
     takes a limited number, so a very long message gives more than one such part. A topic like an
     earlier question needs no plan, so it stays alone."""
-    topics = [t for t in topics if t.place != "other"] or topics[:1]  # "Hi, ..." is no topic
+    # "Hi, ..." is no topic, unless the input agent wrote a reply for it
+    topics = [t for t in topics if t.place != "other" or t.reply] or topics[:1]
     groups: list[list[Part]] = []
     orders: list[Part] | None = None
     for topic in topics:
@@ -115,8 +133,17 @@ def _merge(topics: list[Part]) -> Part:
     return topics[0].model_copy(update={
         "question": "\n".join(f"{i}. {t.question}" for i, t in enumerate(topics, start=1)),
         "heading": ", ".join(t.heading for t in topics if t.heading),
+        "goal": "\n".join(dict.fromkeys(t.goal for t in topics if t.goal)),
         "topics": len(topics),
     })
+
+
+def place_in(message: str, part: str) -> int:
+    """Where a part starts in the message: the first of its words found there. The agent doesn't
+    always copy the user's words exactly (another apostrophe, a word left out)."""
+    text = message.lower()
+    found = [i for w in meaningful(part) if len(w) > 2 and (i := text.find(w)) >= 0]
+    return min(found, default=len(message))
 
 
 def llm_builder(http: httpx.AsyncClient) -> BuildLLM:
@@ -169,7 +196,7 @@ def build_part_graph(
         return {"reply": reply, "outcome": "answered" if found else "not_found"}
 
     async def small_talk(state: PartState) -> dict[str, Any]:
-        return {"reply": SMALL_TALK_REPLY, "outcome": "small_talk"}
+        return {"reply": state.get("given") or SMALL_TALK_REPLY, "outcome": "small_talk"}
 
     async def ask_back(state: PartState) -> dict[str, Any]:
         return {"reply": state["ask"], "outcome": "clarify"}
@@ -202,13 +229,13 @@ def build_part_graph(
 
 def build_graph(
     services: Services, retriever: Retriever, remembering: Remembering, similar: SimilarQuestions,
-    build_llm: BuildLLM,
+    past: PastConversations, build_llm: BuildLLM,
 ) -> CompiledStateGraph:
     part_graph = build_part_graph(services, retriever, remembering, build_llm)
     overview = Overview.of(services)
     names = NameList(services)
     router = Router(build_llm, names, overview)
-    input_agent = InputAgent(build_llm, services, names, overview)
+    input_agent = InputAgent(build_llm, names, past)
     one_step = OneStep(build_llm)
     combiner = Combiner(build_llm)
 
@@ -234,12 +261,16 @@ def build_graph(
         result = await input_agent(Asker(
             message=message, role=state["role"], customer_id=state.get("customer_id"),
             username=state["username"], conversation_id=state.get("conversation_id"), memory=state["memory"]))
-        if not result.queries:  # it didn't submit: the router takes the message as it is
+        if not result.handled:  # it handled nothing: the router takes the message as it is
             return {"topics": [Question(question=message, heading="")]}
-        # A clarify without a question to ask isn't one: the router places it like any request.
-        parts = [Part(question=q.query, heading="", provider="input agent", ask=q.ask.strip(),
-                      place="other" if q.route == "clarify" and not q.ask.strip() else to_place(q.route))
-                 for q in result.queries]
+        # In the order of the message, so "Hi Sara!" comes first in the combined reply.
+        in_order = sorted(result.handled, key=lambda h: place_in(message, h.part))
+        parts = [Part(question=h.text if h.action in ("database", "documents") else h.part, heading="",
+                      place=to_place(h.action), provider="input agent",
+                      ask=h.text if h.action == "ask" else "",
+                      reply=h.text if h.action in ("reply", "discard") else "",
+                      discarded=h.action == "discard")
+                 for h in in_order]
         return {"topics": [], "parts": parts}
 
     async def understand_in_one_step(state: ChatState) -> list[Part]:
@@ -260,13 +291,13 @@ def build_graph(
         if asked:
             given = ONE_STEP_PROMPT.texts["asked"].format(items="".join(
                 ONE_STEP_PROMPT.texts["asked_item"].format(query=a.query, ask=a.ask) for a in asked)) + given
-        return [Part(question=t.question, heading=t.heading, place="other", provider="one step")
+        return [Part(question=t.question, heading=t.heading, goal=t.goal, place="other", provider="one step")
                 if t.complete or not t.ask.strip() else
                 Part(question=t.question, heading=t.heading, place="clarify", ask=t.ask.strip(),
                      asks_for=t.asks_for, provider="one step")
-                for t in await one_step(message, memory, given)]
+                for t in ask_back_goals(await one_step(message, memory, given))]
 
-    async def choose_place(question: Question, state: ChatState) -> Part:
+    async def choose_place(question: Question, state: ChatState, goal: str = "") -> Part:
         """The router alone chooses the place. A similar earlier question is looked for at the same
         time, to save time, but only used if it is from that place: documents or the database."""
         choice, match = await asyncio.gather(
@@ -274,15 +305,27 @@ def build_graph(
         if match and match.place != choice.place:
             match = None  # similar words, but about something else
             track("similar question", "INFO", "not used: the router chose another place")
-        return Part(question=question.question, heading=question.heading, place=choice.place,
+        return Part(question=question.question, heading=question.heading, goal=goal, place=choice.place,
                     match=match, probability=choice.probability, provider=choice.provider)
 
+    async def with_similar(part: Part, state: ChatState) -> Part:
+        """A database or documents part, with a similar earlier question of the same place, if any."""
+        if part.place not in ("orders", "documents"):
+            return part
+        match = await similar.find(part.question, state["role"])
+        if match and match.place != part.place:
+            match = None  # similar words, but about something else
+            track("similar question", "INFO", "not used: it is from another place")
+        return part.model_copy(update={"match": match})
+
     async def choose_places(state: ChatState) -> dict[str, Any]:
-        if state.get("parts"):  # the input agent's queries: the router places the ones it was measured on
-            return {"parts": make_parts([
+        if settings.INPUT_FLOW != "one_step" and state.get("parts"):  # the input agent chose the places
+            return {"parts": make_parts([await with_similar(p, state) for p in state["parts"]])}
+        if state.get("parts"):  # one step: the router places the questions it was measured on
+            return {"parts": make_parts(join_same_place([
                 p if p.place in ("memory", "clarify")
-                else await choose_place(Question(question=p.question, heading=p.heading), state)
-                for p in state["parts"]])}
+                else await choose_place(Question(question=p.question, heading=p.heading), state, p.goal)
+                for p in state["parts"]]))}
         parts = make_parts([await choose_place(topic, state) for topic in state["topics"]])
         return {"parts": parts}
 
@@ -294,7 +337,7 @@ def build_graph(
                     "message": part.question, "place": part.place, "role": state["role"],
                     "customer_id": state.get("customer_id"), "username": state["username"],
                     "conversation_id": state.get("conversation_id"), "memory": state["memory"],
-                    "match": part.match, "ask": part.ask})
+                    "match": part.match, "ask": part.ask, "given": part.reply})
                 describe(line, part, answer)
             return answer
 
@@ -325,6 +368,7 @@ def build_graph(
         return update
 
     async def combine(state: ChatState) -> dict[str, Any]:
+        """All answers as one reply, in the order of the message (combine.py)."""
         show("combine")
         sections, sources = put_together(state["parts"], state["answers"])
         with trace().step("combine", "combine", parts=len(sections)):

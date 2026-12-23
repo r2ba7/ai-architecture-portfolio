@@ -21,7 +21,7 @@ STEP_COLUMNS = (
     "conversation_id", "turn", "step", "kind", "name", "started_ms", "duration_ms", "input",
     "output", "error", *LLM_FIELDS, "cost_usd",
 )
-BACKGROUND_COLUMNS = ("reason", "duration_ms", "error", *LLM_FIELDS, "cost_usd")
+BACKGROUND_COLUMNS = ("reason", "duration_ms", "error", "output", *LLM_FIELDS, "cost_usd")
 PASSAGE_COLUMNS = (
     "conversation_id", "turn", "step", "node_id", "document_id", "version", "dense_rank",
     "bm25_rank", "fused_rank", "rerank_score", "kept", "cited",
@@ -50,6 +50,7 @@ def totals(steps: list[dict[str, Any]]) -> dict[str, Any]:
     calls = [s["llm"] for s in steps if s["llm"]]
     first_tokens = [c["ttft_ms"] for c in calls if c["ttft_ms"] is not None]
     local = [c["input_tokens"] + c["output_tokens"] for c in calls if c["provider"] == "qwen"]
+    per_token = settings.kv_bytes_per_token
     return {
         "llm_calls": len(calls),
         **{name: sum(c.get(name) or 0 for c in calls) for name in (
@@ -60,6 +61,8 @@ def totals(steps: list[dict[str, Any]]) -> dict[str, Any]:
         "ttft_ms_average": round(sum(first_tokens) / len(first_tokens)) if first_tokens else None,
         # The fullest the context window got. The KV cache holds exactly these tokens.
         "context_tokens_peak": max(local, default=0),
+        # GPU memory of those tokens in the KV cache. None: Qwen's layout is not known here.
+        "kv_cache_bytes_peak": max(local, default=0) * per_token if per_token else None,
         "context_window": settings.context_window,
     }
 
@@ -86,9 +89,10 @@ async def save(
 
 
 async def save_background(conn: AsyncConnection, reason: str, calls: list[dict[str, Any]]) -> None:
-    """LLM calls outside of a turn. Their texts are not kept."""
+    """LLM calls outside of a turn, with what the LLM gave back (e.g. a summary's new lines), so an
+    empty or wrong summary can be looked into. The input texts are not kept."""
     async with conn.cursor() as cur:
         await cur.executemany(_insert("background_calls", BACKGROUND_COLUMNS), [
-            {"reason": reason, "duration_ms": c["duration_ms"], "error": c["error"],
+            {"reason": reason, "duration_ms": c["duration_ms"], "error": c["error"], "output": Jsonb(c["output"]),
              **{k: c["llm"].get(k) for k in LLM_FIELDS}, "cost_usd": cost_usd(c["llm"])}
             for c in calls])

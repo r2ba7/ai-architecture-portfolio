@@ -27,7 +27,7 @@ from .llm_step import template
 from .names import FOR_CUSTOMERS, FOR_STAFF, NameList
 from .overview import Overview
 from .prompts import ROUTE_PROMPT, ROUTE_TEXTS
-from .trace import llm_use, trace
+from .trace import llm_use, prompt_log, trace
 
 log = logging.getLogger("chat")
 
@@ -53,15 +53,16 @@ class Choice:
 class Router:
     def __init__(self, build_llm: Callable[..., GatewayChat], names: NameList, overview: Overview) -> None:
         self._names, self._overview = names, overview
-        self._chain = template(ROUTE_PROMPT) | build_llm(max_tokens=1, temperature=0).bind(
-            logprobs=True, top_logprobs=20)
+        self._template, self._llm = template(ROUTE_PROMPT), build_llm(max_tokens=1, temperature=0)
+        self._chain = self._template | self._llm.bind(logprobs=True, top_logprobs=20)
 
     async def route(self, question: str, role: str) -> Choice:
         with stage("router") as line, trace().step("route", "router", question=question) as step:
             names, overview = await asyncio.gather(self._find_names(question, role), self._overview_for(role))
+            inputs = {"message": question, "names": name_lines(names)} | overview
+            step.prompt = prompt_log(self._template.format_messages(**inputs), self._llm, logprobs=True)
             try:
-                message = await self._chain.ainvoke(
-                    {"message": question, "names": name_lines(names)} | overview)
+                message = await self._chain.ainvoke(inputs)
             except openai.OpenAIError as e:
                 raise ServiceError("LLM Gateway", e) from e
             use = step.llm = llm_use(message, ROUTE_PROMPT)

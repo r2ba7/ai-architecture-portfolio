@@ -236,7 +236,7 @@ async def clean_up(created: list[str]) -> None:
             (await http.delete(f"{CHAT_URL}/answered/{cid}")).raise_for_status()
     with superuser() as conn:
         conn.execute("DELETE FROM memory.conversations WHERE conversation_id = ANY(%s)", ([UUID(c) for c in created],))
-        conn.execute("DELETE FROM memory.user_summaries WHERE starts_with(username, %s)", (PREFIX,))
+        conn.execute("DELETE FROM memory.user_facts WHERE starts_with(username, %s)", (PREFIX,))
     print(f"deleted {len(created)} test conversations with their logs, summaries and saved questions")
 
 

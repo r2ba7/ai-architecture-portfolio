@@ -14,7 +14,7 @@ from prompt_tracking.prompt import Prompt
 from sql_agent.llm import GatewayChat
 
 from .clients import ServiceError
-from .trace import llm_use, trace
+from .trace import llm_use, prompt_log, trace
 
 log = logging.getLogger("chat")
 
@@ -45,6 +45,7 @@ class LLMStep:
         logged: the input as it goes into the trace, without the texts of sources."""
         messages = self._template.format_messages(**inputs)
         with trace().step("llm", self.name, **logged) as step:
+            step.prompt = prompt_log(messages, self._model)
             try:
                 # Counted while the LLM works, so that nobody waits for it.
                 result, memory_tokens = await asyncio.gather(

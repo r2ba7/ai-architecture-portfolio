@@ -11,6 +11,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
 
@@ -30,13 +31,16 @@ from monitoring.track import follow
 
 from . import settings
 from .clients import ServiceError, Services
+from .drift import QuestionDrift
+from .facts import FactChange, KeptFact, UserFacts
 from .graph import build_graph, llm_builder
 from .memory import Memory, Remembering, Turn
+from .past import PastConversations
 from .nodes import NodeStore
 from .retrieval import Retriever
 from .similar import Answered, SimilarQuestions, learn
 from .state import ChatState, Outcome, Part, listen
-from .trace import Trace, TraceOut, start_trace, versions
+from .trace import Trace, TraceOut, start_trace, step_event, versions
 
 log = logging.getLogger("chat")
 
@@ -50,10 +54,14 @@ async def lifespan(app: FastAPI):
     app.state.services, app.state.qdrant = services, qdrant
     build_llm = llm_builder(http)
     app.state.remembering = Remembering(build_llm)
+    app.state.facts = UserFacts(build_llm, services)
     app.state.similar = SimilarQuestions(qdrant, services)
     await app.state.similar.open()
+    app.state.drift = QuestionDrift(qdrant, services)
+    app.state.past = PastConversations(qdrant, services)
+    await app.state.past.open()
     app.state.graph = build_graph(
-        services, retriever, app.state.remembering, app.state.similar, build_llm)
+        services, retriever, app.state.remembering, app.state.similar, app.state.past, build_llm)
     # Load the BM25 encoder and the tokenizer and read the versions now, not during the first question.
     await asyncio.gather(
         asyncio.to_thread(encode_query, "warm up"), asyncio.to_thread(count_tokens, "warm up"),
@@ -107,6 +115,25 @@ class SummarizeIn(BaseModel):
 class SummarizeOut(BaseModel):
     summary: str | None  # None: no valid one, keep the old one
     trace: TraceOut  # for monitoring
+
+
+class FactsIn(BaseModel):
+    kept: list[KeptFact] = []  # the user's facts so far
+    turns: list[Turn] = []  # new turns
+
+
+class FactsOut(BaseModel):
+    changes: list[FactChange] | None  # in order; None: no valid answer, change nothing
+    trace: TraceOut  # for monitoring
+
+
+class SummaryIn(BaseModel):
+    """A conversation's summary, sent whenever it changes. Owner from the login token."""
+
+    username: str = Field(min_length=1, max_length=100)
+    role: Role
+    summary: str
+    at: datetime  # when the conversation ended, or now if it goes on
 
 
 class LearnIn(BaseModel):
@@ -176,6 +203,7 @@ def unavailable(e: ServiceError) -> str:
 async def chat(request: Request, body: ChatIn) -> ChatOut:
     """The whole answer at once."""
     trace = start_trace()
+    request.app.state.drift.observe(body.message)
     try:
         return to_response(await request.app.state.graph.ainvoke(body.state()), trace)
     except ServiceError as e:
@@ -187,16 +215,19 @@ async def chat_stream(request: Request, body: ChatIn) -> StreamingResponse:
     """The steps as they happen, then the checked answer, as one JSON object per line:
 
     {"type": "progress", "stage": ..., "part": 1, "parts": 2}  whenever a step starts
+    {"type": "step", "kind": ..., "name": ..., "duration_ms": ..., "output": ...}  whenever one ends
     {"type": "done", ...ChatOut}     the answer with its sources
     {"type": "error", "detail": ..., "trace": ...} instead of "done", when a service is down
     """
 
     graph = request.app.state.graph
+    request.app.state.drift.observe(body.message)
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()  # None = the end
 
     async def work() -> None:
         follow(request.headers)
         trace = start_trace()
+        trace.on_step = lambda entry: queue.put_nowait(step_event(entry))
         listen(queue.put_nowait)
 
         def failed(detail: str) -> dict[str, Any]:
@@ -234,6 +265,28 @@ async def summarize(request: Request, body: SummarizeIn) -> SummarizeOut:
     try:
         summary = await remembering.summarize(body.summary, body.newer, body.turns)
         return SummarizeOut(summary=summary, trace=recorded.finish(cited=[]))
+    except ServiceError as e:
+        raise HTTPException(503, unavailable(e)) from e
+
+
+@app.post("/facts", response_model=FactsOut)
+async def facts(request: Request, body: FactsIn) -> FactsOut:
+    """What to change in the user's facts for new turns. The Backend stores them."""
+    user_facts: UserFacts = request.app.state.facts
+    recorded = start_trace()
+    try:
+        changes = await user_facts.changes(body.kept, body.turns)
+        return FactsOut(changes=changes, trace=recorded.finish(cited=[]))
+    except ServiceError as e:
+        raise HTTPException(503, unavailable(e)) from e
+
+
+@app.put("/conversations/{conversation_id}", status_code=204)
+async def save_conversation(request: Request, conversation_id: UUID, body: SummaryIn) -> None:
+    """Keep a conversation's highlights, so the input agent can fetch them later."""
+    past: PastConversations = request.app.state.past
+    try:
+        await past.save(conversation_id, body.username, body.role, body.summary, body.at)
     except ServiceError as e:
         raise HTTPException(503, unavailable(e)) from e
 

@@ -4,11 +4,17 @@ import json
 from collections.abc import Callable
 
 import httpx
+from prometheus_client import Counter
 
 from monitoring.track import headers
 from sql_agent.schemas import AskOut, Example
 
 from . import settings
+
+
+# Outages: which service a request needed was down. Also when the answer still came (e.g. the
+# other parts of a message were answered).
+UNAVAILABLE = Counter("chat_service_unavailable", "Calls to a service that was down or failed", ["service"])
 
 
 class ServiceError(RuntimeError):
@@ -17,6 +23,8 @@ class ServiceError(RuntimeError):
     def __init__(self, service: str, cause: Exception) -> None:
         super().__init__(f"{service} unavailable ({type(cause).__name__})")
         self.service = service
+        if not isinstance(cause, ValueError):  # a ValueError is a bad answer, not an outage
+            UNAVAILABLE.labels(service).inc()
 
 
 class Services:
@@ -42,6 +50,12 @@ class Services:
             "Embedding Service", f"{settings.EMBEDDING_URL}/embed", {"texts": [text], "kind": "query"}
         )
         return r.json()["vectors"][0]
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        r = await self._post(
+            "Embedding Service", f"{settings.EMBEDDING_URL}/embed", {"texts": texts, "kind": "document"}
+        )
+        return r.json()["vectors"]
 
     async def rerank(self, query: str, documents: list[str]) -> list[tuple[int, float]]:
         """(position in documents, score), best first."""

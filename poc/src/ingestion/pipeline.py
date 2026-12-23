@@ -19,6 +19,7 @@ from typing import Any
 
 import pymupdf
 from fastapi import HTTPException, status
+from prometheus_client import Counter, Histogram
 
 from prompt_tracking.client import DOCUMENTS, data_changed
 
@@ -36,6 +37,17 @@ from .storage import ObjectStorage, get_json, put_json, upload_prefix, version_p
 from .vector_store import NodePoint, VectorPoint, VectorStore
 
 log = logging.getLogger("ingestion.pipeline")
+# Upload step 1, reading the PDF: ready, unchanged (same file as the live version) or failed.
+PREVIEWS = Counter("ingestion_previews", "Uploaded PDFs read for a preview", ["result"])
+# Step 2: first (a new document), new_version (supersedes the live one) or failed.
+JOBS = Counter("ingestion_jobs", "Ingestion jobs that ended", ["result"])
+CHUNKS = Counter("ingestion_chunks", "Chunks embedded and stored by jobs that went live")
+JOB_SECONDS = Histogram("ingestion_job_seconds", "From chunking to live",
+                        buckets=(5, 10, 30, 60, 120, 300, 600, 1200, 2400))
+for _result in ("ready", "unchanged", "failed"):
+    PREVIEWS.labels(_result)
+for _result in ("first", "new_version", "failed"):
+    JOBS.labels(_result)
 
 
 def document_id_for(file_name: str) -> str:
@@ -177,6 +189,7 @@ class IngestionPipeline:
         next_version = await self.repo.next_version_number(document_id)
         unchanged = live is not None and live.content_hash == content_hash
         if unchanged and not force:
+            PREVIEWS.labels("unchanged").inc()
             return PreviewOut(
                 status="unchanged",
                 message=f"Identical to the live version v{live.version}; nothing to ingest.",
@@ -199,8 +212,10 @@ class IngestionPipeline:
             self.uploads.step(upload_id, 6)
             description, call = await generate_description(self.gateway, parsed)
         except Exception:
+            PREVIEWS.labels("failed").inc()
             await self.storage.delete_prefix(prefix)
             raise
+        PREVIEWS.labels("ready").inc()
 
         preview = PreviewOut(
             status="ready",
@@ -258,6 +273,7 @@ class IngestionPipeline:
 
     async def _run_job(self, document_id: str, version: int) -> None:
         log.info("Ingesting %s v%d", document_id, version)
+        started = time.monotonic()
         try:
             await self.repo.set_status(document_id, version, "processing")
             row = await self.repo.get_document(document_id)
@@ -313,7 +329,11 @@ class IngestionPipeline:
             log.info("Done %s v%d: %d chunks (superseded v%s)", document_id, version,
                      len(chunks.chunks), previous)
             await data_changed(DOCUMENTS)
+            JOBS.labels("first" if previous is None else "new_version").inc()
+            CHUNKS.inc(len(chunks.chunks))
+            JOB_SECONDS.observe(time.monotonic() - started)
         except Exception as e:
+            JOBS.labels("failed").inc()
             log.exception("Ingestion of %s v%d failed", document_id, version)
             await self.repo.set_status(document_id, version, "failed", f"{type(e).__name__}: {e}"[:500])
             try:

@@ -6,8 +6,31 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from models import settings as model_settings
+from models.qwen.layout import cache_layout
+
 ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(ROOT / ".env")
+
+
+# Latency budget: the time the slowest 5% of messages may take per hop (seconds, the hop's steps of
+# one message added up). Grafana alerts when a hop's P95 goes over its budget. PROPOSED from the
+# 100-message run on Qwen (2026-12-22, measured P95 in the comments); rewrite, router and combine
+# were not in that run.
+HOP_BUDGETS_S = {
+    "prompt_injection": 0.2,   # guard, 0.05
+    "input_agent": 4.0,        # 3.3
+    "router": 1.0,             # not measured
+    "similar_question": 0.3,   # 0.16
+    "document_search": 0.5,    # embedding + BM25 + reranker, 0.22
+    "compare": 0.5,            # 0.3
+    "rewrite": 2.0,            # not measured
+    "write_answer": 12.0,      # 10.0
+    "verify_answer": 12.0,     # 10.9
+    "sql_agent": 40.0,         # one part, 38.2
+    "combine": 5.0,            # not measured
+}
+ANSWER_BUDGET_S = 45.0  # the whole answer, 39.2
 
 
 @dataclass(frozen=True)
@@ -54,7 +77,17 @@ class Settings:
 
     # Measurements
     llm_prices = LLM_PRICES
+    hop_budgets_s = HOP_BUDGETS_S
+    answer_budget_s: float = ANSWER_BUDGET_S
     context_window: int = int(os.getenv("QWEN_CTX_SIZE", "8192"))
+
+    @property
+    def kv_bytes_per_token(self) -> int | None:
+        """Of Qwen's KV cache, from its GGUF file. None: the file isn't on this computer."""
+        try:
+            return cache_layout(model_settings.QWEN_GGUF_PATH).kv_bytes_per_token
+        except (OSError, ValueError):
+            return None
     langfuse_public_key: str = os.getenv("LANGFUSE_PUBLIC_KEY", "")
     langfuse_secret_key: str = os.getenv("LANGFUSE_SECRET_KEY", "")
     langfuse_base_url: str = os.getenv("LANGFUSE_BASE_URL", "").rstrip("/")

@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from . import settings
@@ -30,3 +31,25 @@ def truncate(text: str, max_tokens: int) -> str:
 
 # The model's limit includes [CLS] and [SEP].
 SPECIAL_TOKENS = 2
+
+# Recursive splitting: paragraph -> line -> sentence -> clause -> word.
+SEPARATORS = ["\n\n", "\n", ". ", "? ", "! ", "; ", ", ", " ", ""]
+
+
+def splitter(budget: int) -> RecursiveCharacterTextSplitter:
+    """The one splitter for text over the budget: document chunks, and long messages in the guard."""
+    return RecursiveCharacterTextSplitter.from_huggingface_tokenizer(
+        tokenizer(),
+        chunk_size=budget,
+        chunk_overlap=min(settings.CHUNK_OVERLAP_TOKENS, budget // 4),
+        separators=SEPARATORS,
+        keep_separator="end",  # a sentence keeps its full stop
+        add_start_index=True,
+    )
+
+
+def split_text(text: str, budget: int = settings.CHUNK_MAX_TOKENS) -> list[str]:
+    """Text as one piece if it fits the budget, else split the same way as document chunks."""
+    if count_tokens(text) <= budget:
+        return [text]
+    return splitter(budget).split_text(text)

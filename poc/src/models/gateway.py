@@ -17,11 +17,27 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from prometheus_client import Counter, Gauge
 
 from . import settings
 from .openrouter import provider as openrouter
 
 log = logging.getLogger("gateway")
+# Model health over time: Prometheus asks every few seconds, Grafana keeps the history.
+HEALTHY = Gauge("llm_provider_healthy", "1 if the provider passed its latest health check", ["provider"])
+CALLS = Counter("llm_provider_calls", "Calls to a provider: ok, failed (provider broken) or rejected "
+                "(the request was bad, e.g. too long)", ["provider", "result"])
+UNANSWERED = Counter("llm_gateway_unanswered", "Requests no provider could answer")
+
+
+def _for_provider(p: "Provider", body: dict[str, Any]) -> dict[str, Any]:
+    """OpenRouter models ignore Qwen's thinking switch. Thinking off becomes minimal reasoning
+    there (some models, like Gemini 3.8 Flash, can't turn it off fully); thinking on is left
+    to the model."""
+    if p.name != "openrouter":
+        return body
+    thinking = (body.get("chat_template_kwargs") or {}).get("enable_thinking", False)
+    return body if thinking or "reasoning" in body else {**body, "reasoning": {"effort": "minimal"}}
 
 
 @dataclass
@@ -41,6 +57,7 @@ class Provider:
 
     def set_health(self, healthy: bool, detail: str) -> None:
         self.healthy, self.detail, self.checked_at = healthy, detail, time.time()
+        HEALTHY.labels(self.name).set(int(healthy))
 
     def report(self) -> dict:
         return {"healthy": self.healthy, "checked_at": self.checked_at, "detail": self.detail,
@@ -98,10 +115,12 @@ class Gateway:
                 continue
             if not p.healthy:
                 continue
-            body = {**payload, "model": p.model}
+            body = _for_provider(p, {**payload, "model": p.model})
             try:
                 if payload.get("stream"):
-                    return await self._open_stream(p, body)
+                    stream = await self._open_stream(p, body)
+                    CALLS.labels(p.name, "ok").inc()
+                    return stream
                 r = await self.client.post(p.url, json=body, headers=p.headers)
                 r.raise_for_status()
                 answer = r.json()
@@ -110,6 +129,7 @@ class Gateway:
                         await p.complete(self.client, answer)
                     except (httpx.HTTPError, KeyError, ValueError) as e:
                         log.warning("The answer of %s is incomplete: %s", p.name, type(e).__name__)
+                CALLS.labels(p.name, "ok").inc()
                 return JSONResponse(answer, headers={
                     "X-LLM-Provider": p.name, **({"X-LLM-Context-Exceeded": "1"} if too_long else {})})
             except (httpx.HTTPError, ValueError) as e:
@@ -122,9 +142,11 @@ class Gateway:
                 # Without the detail: it can quote what the model wrote.
                 code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""
                 log.warning("Provider %s failed: %s%s", p.name, type(e).__name__, code)
+                CALLS.labels(p.name, "rejected" if rejected else "failed").inc()
                 # This request was bad, not that the local model is down.
                 if p.health_url and not rejected:
                     p.set_health(False, "call failed")
+        UNANSWERED.inc()
         raise HTTPException(503, {"message": "No provider could answer", "errors": errors})
 
     async def _open_stream(self, p: Provider, body: dict[str, Any]) -> StreamingResponse:

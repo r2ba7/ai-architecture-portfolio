@@ -145,14 +145,83 @@ function postFormWithProgress<T>(
   })
 }
 
+/** A chart of one query result, decided by the SQL agent's code. rows: [x, y1, y2, ...] per point. */
+export type PlotData = {
+  kind: 'line' | 'bar'
+  title: string
+  x: string // column name
+  y: string[] // column names, one series each
+  rows: (string | number | null)[][]
+}
+
 export type ChatReply = {
   reply: string
   sources: ChatSource[]
   database: DatabasePart[] // staff only: the queries and checks behind an orders answer
+  plots: PlotData[] // for every role; shown with the fresh answer only, never saved
 }
 
 /** What is being done, and for which part of the question. */
 export type Step = { stage: string; part: number; parts: number }
+
+/** The numbers of one LLM call. null: the provider doesn't report it. */
+export type LLMInfo = {
+  prompt_id: string
+  prompt_fingerprint: string
+  prompt_version?: number | null // null: MLflow doesn't know it (yet)
+  provider: string
+  model: string
+  input_tokens: number
+  memory_tokens: number | null
+  cached_input_tokens: number | null
+  output_tokens: number
+  reasoning_tokens: number | null
+  ttft_ms: number | null
+  context_exceeded: boolean
+}
+
+/** One message of an LLM call, word for word. */
+export type PromptMessage = {
+  role: string // system, human, ai or tool
+  content: string
+  tool_calls?: { name: string; args: Record<string, unknown> }[]
+  reasoning?: string
+  name?: string // of the tool that answered
+}
+
+/** What an LLM call was sent, and its settings. Only in the stream: it is not saved. */
+export type PromptLog = {
+  messages: PromptMessage[]
+  params: Record<string, unknown> // temperature, max_tokens, thinking, and more for some calls
+}
+
+/** A step that has ended, with what it did. For the debug panel. */
+export type StepDetail = {
+  kind: string
+  name: string
+  started_ms: number
+  duration_ms: number
+  error: string | null
+  // Whole for the input agent and similar questions, else the start of it.
+  input: Record<string, unknown> | string
+  output: Record<string, unknown> | string
+  llm: LLMInfo | null
+  prompt: PromptLog | null // null: no LLM call, or one made in another service
+}
+
+export type MemoryTurn = {
+  number: number | null
+  message: string
+  answer: string
+  asked: { query: string; ask: string; asks_for?: string }[]
+}
+
+/** What was recalled for a message. For the debug panel. */
+export type MemoryShown = {
+  facts: string[] // what the user said about themselves, oldest first
+  earlier: string // this conversation's compaction summary
+  turns: MemoryTurn[] // every turn after it, oldest first
+}
 
 /** Where an answer was saved. */
 export type Saved = {
@@ -162,19 +231,24 @@ export type Saved = {
 
 type ChatEvent =
   | { type: 'progress'; stage: string; part: number; parts: number }
+  | ({ type: 'step' } & StepDetail)
+  | ({ type: 'memory' } & MemoryShown)
   | { type: 'text'; text: string }
   | ({ type: 'done' } & Saved & ChatReply)
   | ({ type: 'error'; detail: string } & Saved)
 
 /**
  * Ask a question, in a new conversation if conversationId is null. onProgress gets each step as
- * it starts, onText each piece of the answer, onSaved where it was saved (also after a failed
- * answer); the returned reply is the final one.
+ * it starts, onMemory what was recalled and onStepDone each ended step (both for the debug panel),
+ * onText each piece of the answer, onSaved where it was saved (also after a failed answer); the
+ * returned reply is the final one.
  */
 async function streamChat(
   message: string,
   conversationId: string | null,
   onProgress: (step: Step) => void,
+  onMemory: (memory: MemoryShown) => void,
+  onStepDone: (step: StepDetail) => void,
   onText: (piece: string) => void,
   onSaved: (saved: Saved) => void,
 ): Promise<ChatReply> {
@@ -199,11 +273,13 @@ async function streamChat(
     for (const line of lines) {
       const event = JSON.parse(line) as ChatEvent
       if (event.type === 'progress') onProgress(event)
+      else if (event.type === 'memory') onMemory(event)
+      else if (event.type === 'step') onStepDone(event)
       else if (event.type === 'text') onText(event.text)
       else {
         onSaved(event)
         if (event.type === 'error') throw new Error(event.detail)
-        return { reply: event.reply, sources: event.sources, database: event.database }
+        return { reply: event.reply, sources: event.sources, database: event.database, plots: event.plots ?? [] }
       }
     }
   }

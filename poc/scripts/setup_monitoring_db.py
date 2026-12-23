@@ -148,11 +148,11 @@ def main() -> None:
     check(GRAFANA_ROLE, grafana,
           ("reporting.answers", "reporting.conversations", "reporting.steps",
            "reporting.background_calls", "reporting.judgements"),
-          ("memory.conversation_history", "memory.conversations", "memory.user_summaries", "logs.steps",
+          ("memory.conversation_history", "memory.conversations", "memory.user_facts", "logs.steps",
            "logs.judgements", "public.users", "public.customers"))
     check(JUDGE_ROLE, judge,
           ("memory.conversations", "memory.conversation_history", "logs.steps", "logs.judgements"),
-          ("memory.user_summaries", "public.users", "public.customers", "reporting.answers"))
+          ("memory.user_facts", "public.users", "public.customers", "reporting.answers"))
 
 
 if __name__ == "__main__":

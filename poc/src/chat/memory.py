@@ -33,9 +33,7 @@ from .llm_step import LLMStep
 from .prompts import MEMORY_TEXTS, NOT_IN_MEMORY_REPLY, RECENT_TEXTS, REPEATS, TURN_TEXTS
 
 MAX_TURN_CHARS = 1500  # of a message or an answer; a long list would push out everything else
-MAX_USER_NOTES = 20
-MAX_DISCUSSED_NOTES = 30
-USER_TITLE, DISCUSSED_TITLE = "About the user:", "Discussed:"
+MAX_LINES = 40  # of one conversation's summary: the oldest go first
 
 
 class Asked(BaseModel):
@@ -55,6 +53,7 @@ class Memory(BaseModel):
     previous: str = ""
     earlier: str = ""
     turns: list[Turn] = []
+    facts: list[str] = []  # what the user said about themselves (memory.user_facts), oldest first
 
     @property
     def empty(self) -> bool:
@@ -155,24 +154,11 @@ def said_text(messages: list[Said]) -> str:
     return "\n\n".join(groups)
 
 
-class AskedQuestion(BaseModel):
-    question: str
-    result: str
-    kind: Literal["company", "our conversation", "not answered", "other"]
+class NewHighlights(BaseModel):
+    """Free short lines, no fixed fields: a small model leaves out less when it only writes lines."""
 
-
-class UserFact(BaseModel):
-    fact: str
-    kind: Literal["personal", "access"]
-    replaces: int
-
-
-class NewTurns(BaseModel):
-    """The LLM labels everything and code leaves out what shouldn't be remembered: a small model
-    is better at the first than at the second."""
-
-    questions: list[AskedQuestion] = Field(max_length=15)
-    facts: list[UserFact] = Field(max_length=10)
+    lines: list[str] = Field(max_length=15)
+    replaces: list[int] = Field(default_factory=list, max_length=10)  # numbers of kept lines
 
 
 # Each prompt with the form the LLM fills in.
@@ -180,48 +166,22 @@ REWRITE_MESSAGE = prompts.REWRITE_MESSAGE_PROMPT.with_output(Rewritten)
 SPLIT = prompts.SPLIT_PROMPT.with_output(Split)
 CLARIFY = prompts.CLARIFY_PROMPT.with_output(Clarity)
 CONVERSATION_ANSWER = prompts.CONVERSATION_PROMPT.with_output(ConversationAnswer)
-SUMMARIZE = prompts.SUMMARY_PROMPT.with_output(NewTurns)
+SUMMARIZE = prompts.SUMMARY_PROMPT.with_output(NewHighlights)
 
 
-@dataclass
-class Notes:
-    """A summary as a list of short notes. The LLM only writes new ones and code does the rest, so an
-    old note can't get lost by being rewritten. If there are too many, the oldest are dropped."""
+def highlight_lines(summary: str) -> list[str]:
+    """The lines of a summary. Titles of the older form ("About the user:") are skipped."""
+    return [line.removeprefix("- ").strip() for line in summary.splitlines()
+            if line.strip() and not line.rstrip().endswith(":")]
 
-    about_the_user: list[str]
-    discussed: list[str]
 
-    @classmethod
-    def parse(cls, text: str) -> Self:
-        notes: dict[str, list[str]] = {USER_TITLE: [], DISCUSSED_TITLE: []}
-        current = notes[DISCUSSED_TITLE]
-        for line in text.splitlines():
-            if line in notes:
-                current = notes[line]
-            elif line.strip():
-                current.append(line.removeprefix("- ").strip())
-        return cls(*notes.values())
-
-    def as_text(self) -> str:
-        sections = ((USER_TITLE, self.about_the_user), (DISCUSSED_TITLE, self.discussed))
-        return "\n".join(
-            "\n".join([title, *(f"- {note}" for note in notes)]) for title, notes in sections if notes)
-
-    def add(self, new: NewTurns) -> None:
-        facts = [f for f in new.facts if f.kind == "personal" and f.fact.strip()]
-        outdated = {f.replaces for f in facts}
-        kept = [n for i, n in enumerate(self.about_the_user, start=1) if i not in outdated]
-        self.about_the_user = _join(kept, [f.fact for f in facts], MAX_USER_NOTES)
-        self.discuss([f"{q.question.strip(' .')}: {q.result}" for q in new.questions
-                      if q.kind == "company" and q.result.strip()])
-
-    def discuss(self, notes: list[str]) -> None:
-        self.discussed = _join(self.discussed, notes, MAX_DISCUSSED_NOTES)
+def as_summary(lines: list[str]) -> str:
+    return "\n".join(f"- {line}" for line in lines)
 
 
 def _join(old: list[str], new: list[str], limit: int) -> list[str]:
     one_line = (" ".join(n.split()) for n in new)
-    return list(dict.fromkeys([*old, *one_line]))[-limit:]
+    return list(dict.fromkeys([*old, *(n for n in one_line if n)]))[-limit:]
 
 
 def repeats(rewritten: str, message: str, memory: Memory) -> str | None:
@@ -294,17 +254,14 @@ class Remembering:
     async def summarize(self, summary: str, newer: str, turns: list[Turn]) -> str | None:
         """The summary with what came after it: a summary of newer turns, and the turns
         themselves. None if the LLM gave no valid one; the old one should be kept then."""
-        notes, later = Notes.parse(summary), Notes.parse(newer)
-        notes.discuss(later.discussed)
-        # The later facts go through the LLM: they may replace older ones.
-        told = [Turn(message=TURN_TEXTS["fact_as_turn"].format(fact=fact),
-                     answer=TURN_TEXTS["fact_answer"]) for fact in later.about_the_user]
-        if not told and not turns:
-            return notes.as_text()
-        known = "\n".join(f"{i}. {n}" for i, n in enumerate(notes.about_the_user, start=1))
-        new = await self._summarize({}, facts=known or TURN_TEXTS["no_facts"],
-                                    turns=format_turns([*told, *turns]))
+        kept = _join(highlight_lines(summary), highlight_lines(newer), MAX_LINES)
+        if not turns:
+            return as_summary(kept)
+        numbered = "\n".join(f"{i}. {line}" for i, line in enumerate(kept, start=1))
+        block = f"<kept_highlights>\n{numbered}\n</kept_highlights>\n\n" if numbered else ""
+        new = await self._summarize({}, kept=block, turns=format_turns(turns))
         if new is None:
             return None
-        notes.add(new)
-        return notes.as_text()
+        untrue = set(new.replaces)
+        kept = [line for i, line in enumerate(kept, start=1) if i not in untrue]
+        return as_summary(_join(kept, new.lines, MAX_LINES))

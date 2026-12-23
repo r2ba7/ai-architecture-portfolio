@@ -21,6 +21,7 @@ from .. import settings
 from ..gateway import Gateway, Provider
 from ..openrouter import provider as openrouter
 from ..qwen.card import CardWatch
+from ..qwen.cache_metrics import measure_qwen_cache
 from . import token_count
 
 gateway = Gateway([
@@ -32,6 +33,7 @@ gateway = Gateway([
 
 app = FastAPI(title="LLM Gateway", lifespan=gateway.lifespan)
 measure(app)
+measure_qwen_cache()
 
 
 @app.post("/v1/chat/completions")

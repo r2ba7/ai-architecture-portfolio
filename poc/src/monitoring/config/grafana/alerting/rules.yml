@@ -528,6 +528,291 @@
               }
             }
           ]
+        },
+        {
+          "uid": "input-agent-unfinished",
+          "title": "The input agent doesn't finish",
+          "condition": "C",
+          "for": "0s",
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "annotations": {
+            "summary": "More than 2 messages in 10 minutes where the input agent ran out of calls or handled nothing."
+          },
+          "labels": {},
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "sum(increase(assistant_input_agent_runs_total{end!=\"finished\"}[10m]))"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        2
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "uid": "hop-over-budget",
+          "title": "A hop is over its latency budget",
+          "condition": "C",
+          "for": "5m",
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "annotations": {
+            "summary": "The slowest 5% of the last hour took longer than the budget of hop {{ $labels.hop }} (ops_assistant/config.py HOP_BUDGETS_S)."
+          },
+          "labels": {},
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "histogram_quantile(0.95, sum by (le, hop) (increase(assistant_hop_seconds_bucket[1h]))) / on (hop) max by (hop) (assistant_hop_budget_seconds)"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        1
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "uid": "answers-over-budget",
+          "title": "Answers are over their latency budget",
+          "condition": "C",
+          "for": "5m",
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "annotations": {
+            "summary": "The slowest 5% of the answers of the last hour took longer than ANSWER_BUDGET_S (ops_assistant/config.py)."
+          },
+          "labels": {},
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "histogram_quantile(0.95, sum by (le) (increase(assistant_answer_seconds_bucket[1h]))) / scalar(max(assistant_answer_budget_seconds))"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        1
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "uid": "drift-questions",
+          "title": "Drift: users ask what the tests don't cover",
+          "condition": "C",
+          "for": "30m",
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "annotations": {
+            "summary": "Over the last day, the median message was less than 60% alike its closest test question (at least 20 messages). The test scores say less about what users get: add such questions to the tests."
+          },
+          "labels": {},
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "histogram_quantile(0.5, sum by (le) (increase(assistant_question_nearest_test_bucket[1d]))) and on () sum(increase(assistant_question_nearest_test_count[1d])) >= 20"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "lt",
+                      "params": [
+                        0.6
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "uid": "drift-thumbs",
+          "title": "Drift: fewer thumbs up",
+          "condition": "C",
+          "for": "30m",
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "annotations": {
+            "summary": "The share of thumbs up of the last 7 days is more than 10 points below that of the 30 days before (at least 10 rated answers in each)."
+          },
+          "labels": {},
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "postgres",
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "rawSql": "WITH rated AS (SELECT (feedback = 'up')::int AS up, feedback_at > now() - interval '7 days' AS recent FROM reporting.answers WHERE feedback IS NOT NULL AND feedback_at > now() - interval '37 days') SELECT 100 * (avg(up) FILTER (WHERE NOT recent) - avg(up) FILTER (WHERE recent)) AS drop_points FROM rated HAVING count(*) FILTER (WHERE recent) >= 10 AND count(*) FILTER (WHERE NOT recent) >= 10",
+                "format": "table",
+                "rawQuery": true,
+                "editorMode": "code"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        10
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "uid": "drift-input-agent",
+          "title": "Drift: the input agent finishes less often",
+          "condition": "C",
+          "for": "30m",
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "annotations": {
+            "summary": "More than 10% of the input agent's runs of the last day did not finish (at least 20 runs)."
+          },
+          "labels": {},
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "sum(increase(assistant_input_agent_runs_total{end!=\"finished\"}[1d])) / sum(increase(assistant_input_agent_runs_total[1d])) and on () sum(increase(assistant_input_agent_runs_total[1d])) >= 20"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0.1
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         }
       ]
     }
