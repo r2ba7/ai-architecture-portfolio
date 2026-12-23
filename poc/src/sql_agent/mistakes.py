@@ -128,6 +128,26 @@ def name_hint(query: str, question: str) -> str:
     return ""
 
 
+def respelled(query: str, question: str) -> str | None:
+    """The query with a text value spelled as in the question ('Davalio' -> 'Davolio'), or None."""
+    words = set(re.findall(r"[^\W\d_]{4,}", question))
+    asked = question.lower()
+    tree = sqlglot.parse_one(query, read=DIALECT)
+    changed = False
+    for value in tree.find_all(exp.Literal):
+        if not value.is_string:
+            continue
+        text = value.name
+        for word in re.findall(r"[^\W\d_]{4,}", text):
+            if word.lower() in asked or any(w.lower() in word.lower() for w in words):
+                continue
+            close = difflib.get_close_matches(word, words, n=1, cutoff=0.8)
+            if close:
+                text, changed = text.replace(word, close[0]), True
+        value.set("this", text)
+    return tree.sql(dialect=DIALECT) if changed else None
+
+
 def only_numbers(query: str, catalog: dict[str, Table]) -> dict[str, str]:
     """Result columns that are the number of something with a name, like ship_via, if the query
     doesn't use the table with the name: column -> that table. An order has no name."""
@@ -173,6 +193,49 @@ def check_totals(query: str, catalog: dict[str, Table]) -> None:
             for total in select.find_all(exp.Count, exp.Sum, exp.Avg):
                 if total.parent_select is select and not isinstance(total.parent, exp.Window):
                     _check_total(total, tables, repeated, catalog)
+
+
+def check_count_label(query: str, catalog: dict[str, Table]) -> None:
+    """Raise SqlRejected if a count is named after one thing but counts another, such as
+    COUNT(DISTINCT o.order_id) AS customer_count: the user would be told the number of orders as
+    the number of customers. Also an average named after a thing whose rows are another table's,
+    such as AVG(unit_price * quantity) AS avg_order_value over order lines."""
+    for alias in sqlglot.parse_one(query, read=DIALECT).find_all(exp.Alias):
+        if isinstance(alias.this, exp.Avg):
+            _check_average(alias, catalog)
+        count = alias.this
+        if not isinstance(count, exp.Count):
+            continue
+        column = count.this
+        if isinstance(column, exp.Distinct):
+            column = column.expressions[0] if len(column.expressions) == 1 else None
+        if not isinstance(column, exp.Column) or not column.name.lower().endswith("_id"):
+            continue
+        counted = column.name.lower().removesuffix("_id")
+        words = {w.removesuffix("s") for w in alias.alias.lower().split("_")} | set(alias.alias.lower().split("_"))
+        named = [t for t in catalog if words & _words(t)]
+        counted_table = next((t for t in catalog if counted in _words(t)), None)
+        if named and counted_table and not any(counted in _words(t) for t in named):
+            raise SqlRejected(
+                f"{alias.alias} counts {column.name}, so it is the number of {counted_table}, not of "
+                f"{named[0]}: count DISTINCT the key of {named[0]} instead.")
+
+
+def _check_average(alias: exp.Alias, catalog: dict[str, Table]) -> None:
+    select = alias.parent_select  # grouped or not: per order, an AVG over its lines is still one of lines
+    if select is None:
+        return
+    own = {t.name.lower() for t in select.find_all(exp.Table) if t.parent_select is select and t.name.lower() in catalog}
+    words = {w.removesuffix("s") for w in alias.alias.lower().split("_")}
+    for meant in (t for t in catalog if t not in own and words & _words(t)):
+        rows = next((t for t in own if any((c.references or "").split(".")[0] == meant
+                                           for c in catalog[t].columns)), None)
+        if rows:
+            raise SqlRejected(
+                f"{alias.this.sql(dialect=DIALECT)} AS {alias.alias} is an average over rows of {rows}, not "
+                f"over {meant}: add up per row of {meant} in a subquery first, then take the AVG, like "
+                f"SELECT AVG(total) AS {alias.alias} FROM (SELECT SUM(...) AS total FROM {rows} "
+                f"GROUP BY <key of {meant}>) AS per_row.")
 
 
 def _links(
@@ -244,16 +307,29 @@ def _check_total(
             f"{written} is too high: the join with {many} repeats each row of {one}. To count, use "
             f"COUNT(DISTINCT key). To add up or average, run a separate query on {one} without {many}.")
     # COUNT(*) AS total_orders or AVG(line amount) AS avg_order_value: right sum, wrong name.
-    if isinstance(total, exp.Sum) or not isinstance(total.parent, exp.Alias):
+    label = _label(total)
+    if isinstance(total, exp.Sum) or not label:
         return
-    words = set(total.parent.alias.lower().split("_"))
+    words = set(label.lower().split("_"))
     meant = next((tables[a] for a in sorted(repeated) if words & _words(tables[a])), None)
     others = LINE_WORDS.union(*(_words(tables[a]) for a in tables if a not in repeated))
     if meant and not words & (others - _words(meant)):
         fix = ("use COUNT(DISTINCT key)" if isinstance(total, exp.Count)
                else f"add up per row of {meant} in a subquery first, then take the AVG")
-        raise SqlRejected(
-            f"{written} AS {total.parent.alias} works on rows of {many}, not on {meant}: {fix}.")
+        raise SqlRejected(f"{written} AS {label} works on rows of {many}, not on {meant}: {fix}.")
+
+
+def _label(total: exp.Expression) -> str:
+    """The name of a total: its alias, or that of the subquery it is the only column of, as in
+    (SELECT COUNT(*) FROM orders JOIN order_details ...) AS order_count."""
+    if isinstance(total.parent, exp.Alias):
+        return total.parent.alias
+    select = total.parent
+    if not (isinstance(select, exp.Select) and len(select.expressions) == 1
+            and isinstance(select.parent, exp.Subquery)):
+        return ""
+    subquery = select.parent
+    return subquery.parent.alias if isinstance(subquery.parent, exp.Alias) else subquery.alias
 
 
 def _words(table: str) -> set[str]:

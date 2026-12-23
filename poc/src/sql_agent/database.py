@@ -64,6 +64,32 @@ class QueryResult:
     columns: list[str]
     rows: list[list[Any]] = field(default_factory=list)
     truncated: bool = False
+    total: int | None = None  # all rows, from a COUNT query, if there were more than shown
+
+
+@dataclass(frozen=True)
+class Name:
+    """A name in the database, and where it is: "Geitost" is a product, products.product_id = 60."""
+
+    name: str
+    kind: str  # "a product"
+    table: str
+    column: str
+    value: Any  # the id, or the name itself for a country or a city
+
+
+# (kind, table, id column, SELECT id, name). An employee is also found by the last name alone.
+NAME_SOURCES = [
+    ("a customer", "customers", "customer_id", "SELECT customer_id, company_name FROM customers"),
+    ("an employee", "employees", "employee_id",
+     "SELECT employee_id, first_name || ' ' || last_name FROM employees"),
+    ("an employee", "employees", "employee_id", "SELECT employee_id, last_name FROM employees"),
+    ("a product", "products", "product_id", "SELECT product_id, product_name FROM products"),
+    ("a category", "categories", "category_id", "SELECT category_id, category_name FROM categories"),
+    ("a supplier", "suppliers", "supplier_id", "SELECT supplier_id, company_name FROM suppliers"),
+    ("a shipper", "shippers", "shipper_id", "SELECT shipper_id, company_name FROM shippers"),
+]
+PLACE_TABLES = ("customers", "suppliers", "employees")  # their country and city columns
 
 
 CATALOG_SQL = """
@@ -89,6 +115,7 @@ class Database:
         self._pool = AsyncConnectionPool(conninfo, min_size=1, max_size=5, open=False)
         self._catalog: dict[str, Table] = {}
         self._today: date | None = None
+        self._names: list[Name] = []
 
     async def open(self) -> None:
         await self._pool.open()
@@ -140,6 +167,25 @@ class Database:
                 t: Table(t, descriptions[t], tuple(columns[t])) for t in STAFF_TABLES if t in columns
             }
         return self._catalog
+
+    async def names(self) -> list[Name]:
+        """Every name of a customer, employee, product, category, supplier, shipper, country and
+        city, with where it is (read once). Who may see which is decided by the caller."""
+        if not self._names:
+            found: list[Name] = []
+            async with self.transaction(Identity(STAFF_ROLES[0])) as conn:
+                for kind, table, column, query in NAME_SOURCES:
+                    rows = await (await conn.execute(query)).fetchall()
+                    found += [Name(" ".join(str(n).split()), kind, table, column, i) for i, n in rows if n]
+                for place in ("country", "city"):
+                    for table in PLACE_TABLES:
+                        query = sql.SQL("SELECT DISTINCT {} FROM {}").format(
+                            sql.Identifier(place), sql.Identifier(table))
+                        rows = await (await conn.execute(query)).fetchall()
+                        found += [Name(" ".join(v.split()), f"a {place}", table, place, " ".join(v.split()))
+                                  for v, in rows if v and v.strip()]
+            self._names = found
+        return self._names
 
     async def today(self) -> date:
         """The simulated current date (see settings.SIMULATED_TODAY)."""

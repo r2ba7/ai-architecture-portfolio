@@ -73,7 +73,7 @@ All three actors use the same backend.
   - **LLM (Qwen):** heaviest
   - **Cross-encoder reranker** (GPU): medium weight, heavier than the embedding model, so it needs its own scaling under many concurrent questions
   - **Embedding model:** lightest, on the CPU
-  - **Guard models:** Horizon-Labs prompt-injection-guard-small, 8-bit ONNX (prompt injection) and SQLQueryShield (malicious SQL), on the CPU
+  - **Guard model:** Horizon-Labs prompt-injection-guard-small, 8-bit ONNX (prompt injection), on the CPU. Generated SQL has no model check (see the SQL agent)
   - **Decision model:** OpenDecider-nano, checks whether a customer asks about other customers' data, on the GPU
 - **Each microservice exposes an API, including a health check.** The caller checks a model service's health before calling it.
 - **Two gateways, each its own service.** They check the health of their providers and fail over, always local first. If no provider can answer, they return a clear error.
@@ -88,7 +88,7 @@ All three actors use the same backend.
   - Its scores are an extra layer. Read-only access is guaranteed by query validation, database grants and row-level security.
   - Text longer than a model's window is checked in overlapping windows, and the highest score counts.
   - Model revisions are pinned, and no code from the model repos is executed.
-  - Licences: Horizon-Labs prompt-injection-guard-small is Apache-2.0. SQLQueryShield's model page states no licence; it is downloaded from Hugging Face for this PoC and not redistributed here. Check it before any commercial use.
+  - Licences: Horizon-Labs prompt-injection-guard-small is Apache-2.0.
 - **Embedding and reranker: separate microservices**, even though they are light:
   - the embedding service is shared by ingestion and query, so one model version is used for both
   - the reranker needs its own scaling under many concurrent questions
@@ -317,7 +317,7 @@ The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from t
 6. **Join**: code puts the answers of the parts together.
 
 - **Who sees what:** staff see every customer's data in 13 tables; a customer sees only their own rows in 6 tables. The identity comes from the login token, never from the message.
-- **Read-only, in four layers:** a parsed allowlist (one SELECT, known tables, columns and functions), the SQL guard model, a database role that can only read, and row-level security with an identity the role can't change.
+- **Read-only, in three layers:** a parsed allowlist (one SELECT, known tables, columns and functions), a database role that can only read, and row-level security with an identity the role can't change. These block what is dangerous and nothing else. The SQL guard model (SQLQueryShield) was removed on 2026-12-23: it blocked a third of correct queries and missed `OR 1=1` and `UNION ... password_hash`, which the database alone refuses or keeps inside the user's rows.
 - **No invented numbers:** numbers and dates in an answer must come from a query result.
 - **Silent mistakes are caught in code:** counts and sums inflated by a join, revenue without the discount, date limits that cut off the last day, filters and periods nobody asked for, misspelled names, and a number where a name belongs ("shipper 1").
 - **Staff see all the work** as an expandable hint: every query with its result or error, and the validator's verdict. Customers don't.

@@ -1,6 +1,7 @@
-"""SqlAgent: the public entry point. Wires database, guard, LLM, planner and graph together.
+"""SqlAgent: the public entry point. Wires database, LLM, planner and graph together.
 
-    customer check -> plan -> schema of the planned tables -> the graph, with a fresh context
+    customer check -> names in the question -> plan -> schema of the planned tables -> the graph,
+    with a fresh context
 
 The customer check (planner.about_others) is the first step for every customer's question, an LLM
 call of its own: what is about other customers or the whole company is refused before anything is
@@ -10,12 +11,15 @@ ones that are allowed still get their answer. Staff may see everything, so they 
 With an example (a similar question from the past) the first step is to compare the two (reuse.py):
 
     same       code fills in the new names, numbers and years (fill.py) and runs the queries; the
-               model only writes the answer
-    close      no plan: the agent starts from its tables and queries, and edits them
+               model only writes the answer, and no reviewer is needed
     different  the normal way
 
-If code can't fill in the values, or a query finds nothing, "same" is treated as "close". If the
-example gives no checked answer, the question is answered the normal way.
+If code can't fill in the values, a query finds nothing, or the answer isn't approved, the question
+is answered the normal way.
+
+Hard stops: a simple question has SIMPLE_DEADLINE_S and SIMPLE_MAX_LLM_CALLS, a broad one (several
+lookups in the plan, or several queries in the earlier question) the BROAD ones. Then the user gets
+what was found so far.
 """
 
 import asyncio
@@ -35,7 +39,6 @@ from . import planner, prompts, settings
 from .database import Database, Identity
 from .fill import fill_in
 from .graph import RECURSION_LIMIT, REFUSALS, RunContext, build_graph, run_ready
-from .guard_client import HttpSqlGuard, SqlGuard
 from .hooks import AgentHook, emit, total
 from .llm import GatewayChat, build_llm, metrics_of
 from .reuse import judge_reuse
@@ -75,15 +78,14 @@ UNCONFIRMED = "\n\nNote: an automatic check could not confirm this answer."
 
 
 class SqlAgent:
-    """guard and llm can be replaced, e.g. in tests."""
+    """llm and database can be replaced, e.g. in tests."""
 
     def __init__(
-        self, *, guard: SqlGuard | None = None, llm: GatewayChat | None = None,
+        self, *, llm: GatewayChat | None = None,
         database: Database | None = None, hooks: list[AgentHook] | None = None,
     ) -> None:
         self._http = httpx.AsyncClient(timeout=10)
         self.database = database or Database()
-        self.guard = guard or HttpSqlGuard(self._http)
         self.llm = llm or build_llm()
         self.hooks = hooks or []
         self._graph = build_graph()
@@ -104,7 +106,7 @@ class SqlAgent:
     ) -> AskOut:
         """Answer one question.
 
-        role and customer_id must come from the verified login token. Raises GuardUnavailable,
+        role and customer_id must come from the verified login token. Raises
         LLMUnavailable or a psycopg error when a dependency is down. on_stage is called whenever
         the agent starts something new, e.g. to show progress.
         """
@@ -149,24 +151,25 @@ class SqlAgent:
                 pass  # everything was refused
             elif request.example:
                 example = request.example
+                if len(example.queries) > 1:
+                    run = broad(run)
                 # Half of the time at most, so the normal way still has enough.
                 first = replace(run, deadline=time.monotonic() + run.time_left / 2)
                 reuse, report = await self._compare(first, example), None
-                tables = planner.Plan(tables=example.tables)
                 if reuse == "same":
                     ready = await self._fill_in(first, example)
+                    tables = planner.Plan(tables=example.tables)
                     report = await self._answer(first, tables, config, ready=ready) if ready else None
-                    reuse = "same" if report else "close"
-                if reuse == "close":
-                    report = await self._answer(first, tables, config, example)
-                if report:
-                    shortcut = "used" if is_final(report) else "fell_back"
-                if shortcut == "used":
-                    reports = [report]
+                    shortcut = "fell_back"
+                    if report and is_final(report):
+                        shortcut, reports = "used", [report]
             if allowed and shortcut != "used":
                 # Nothing was refused: the question as it came.
                 mine = replace(run, question="\n".join(allowed) if reports else request.question)
-                reports = [await self._answer(mine, await planner.plan(mine, config), config), *reports]
+                plan = await planner.plan(mine, config)
+                if len(plan.lookups) > 1:
+                    mine = broad(mine)
+                reports = [await self._answer(mine, plan, config), *reports]
             answer, status = join(reports)
         except Exception as e:
             emit(self.hooks, "on_error", run_id, e)
@@ -179,7 +182,7 @@ class SqlAgent:
             status=status, answer=answer, validated=validated, parts=reports,
             shortcut=shortcut, reuse=reuse, steps=run.steps,
             providers=list(dict.fromkeys(c.provider for c in run.calls)),
-            metrics=total(run.calls, time.monotonic() - start),
+            metrics=total(run.calls, time.monotonic() - start, run.work.timings),
         )
         emit(self.hooks, "on_finish", run_id, result)
         return result
@@ -189,12 +192,13 @@ class SqlAgent:
         on_stage: Callable[[Stage], None] = lambda stage: None,
     ) -> RunContext:
         """Everything a question needs."""
-        work = Workspace(identity=identity, database=self.database, guard=self.guard,
+        work = Workspace(identity=identity, database=self.database,
                          catalog=await self.database.catalog())
         return RunContext(
             run_id=run_id, question=question, today=(await self.database.today()).isoformat(),
             llm=self.llm, http=self._http, work=work, tools={}, hooks=self.hooks,
-            deadline=time.monotonic() + settings.DEADLINE_S, on_stage=on_stage)
+            started=(now := time.monotonic()), deadline=now + settings.SIMPLE_DEADLINE_S, on_stage=on_stage,
+            max_calls=settings.SIMPLE_MAX_LLM_CALLS)
 
     async def _compare(self, run: RunContext, example: Example) -> Reusable:
         """How much is the earlier question like this one? No verdict counts as different."""
@@ -214,13 +218,14 @@ class SqlAgent:
                     return "different"
                 metrics = metrics_of(
                     message, "planner", prompts.SAME_QUERY, started_at, time.perf_counter() - start)
+                metrics.step = "reuse_judge"
                 run.calls.append(metrics)
                 emit(self.hooks, "on_llm_call", run.run_id, metrics)
                 verdict = found.verdict
                 sure = f" ({found.probabilities[verdict]:.0%} sure)" if found.probabilities else ""
             # A customer's queries rely on seeing only their own rows, those of staff on seeing all.
             if verdict == "same" and example.by_customer != (run.work.identity.role == CUSTOMER_ROLE):
-                verdict = "close"
+                verdict = "different"
             line.set("INFO", f"{verdict}{sure}")
         return verdict
 
@@ -230,14 +235,13 @@ class SqlAgent:
         return fill_in(example, run.question, customer)
 
     async def _answer(
-        self, run: RunContext, plan: planner.Plan, config: dict, example: Example | None = None,
-        ready: list[ExampleQuery] | None = None,
+        self, run: RunContext, plan: planner.Plan, config: dict, ready: list[ExampleQuery] | None = None,
     ) -> PartReport | None:
         """Run the graph, in a workspace and context of its own. None if the ready queries didn't work."""
         started_at, start = time.time(), time.monotonic()
 
-        work = replace(run.work, attempts=[], described={}, question=run.question, example=example,
-                       lookups=plan.lookups, ready=ready or [])
+        work = replace(run.work, attempts=[], described={}, question=run.question,
+                       lookups=plan.lookups, lookup_how=plan.how, ready=ready or [])
         work.queries_left = max(work.queries_left, work.several + settings.EXTRA_QUERIES)
         mine = replace(run, work=work, tools=build_tools(work))
         work.find_tables = lambda missing: planner.more_tables(mine, config, missing)
@@ -250,8 +254,7 @@ class SqlAgent:
         return PartReport(
             question=run.question, lookups=plan.lookups, tables=list(work.described), status=state["status"],
             answer=state["answer"], queries=[_report(a) for a in work.attempts],
-            answered_by="validator" if state.get("took_over") else "agent",
-            verdict=state.get("verdict", "no_verdict"), feedback=state.get("feedback") or None,
+            answered_by="agent", verdict=state.get("verdict", "no_verdict"),
             started_at=started_at, duration_ms=round((time.monotonic() - start) * 1000))
 
     async def names(self) -> dict[str, list[str]]:
@@ -271,7 +274,6 @@ class SqlAgent:
     async def health(self) -> dict[str, dict]:
         checks = {
             "database": self.database.health, "llm_gateway": self._gateway_health,
-            "sql_guard": self.guard.health,
         }
         results = await asyncio.gather(*(_run_check(c) for c in checks.values()))
         return dict(zip(checks, results))
@@ -283,6 +285,12 @@ class SqlAgent:
         if body["status"] != "ok":
             raise RuntimeError("no LLM provider is healthy")
         return f"active provider: {body['active_provider']}"
+
+
+def broad(run: RunContext) -> RunContext:
+    """The limits of a broad question, counted from when the question came in."""
+    return replace(run, deadline=max(run.deadline, run.started + settings.BROAD_DEADLINE_S),
+                   max_calls=max(run.max_calls, settings.BROAD_MAX_LLM_CALLS))
 
 
 def topics_of(question: str) -> list[str]:
@@ -328,7 +336,7 @@ def _report(attempt: Attempt) -> QueryReport:
     return QueryReport(
         **base, written=attempt.query.written, columns=result.columns,
         rows=result.rows[:settings.REPORT_ROWS], row_count=len(result.rows),
-        truncated=result.truncated)
+        truncated=result.truncated, total=result.total)
 
 
 async def _run_check(check: Callable[[], Awaitable[str]]) -> dict:

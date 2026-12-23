@@ -1,8 +1,8 @@
 """What happens to a question before the agent starts.
 
     about_others for customers only, before the plan: does it ask about other customers?
-    plan         question + names and purpose of every table -> what to look up, at most
-                 MAX_LOOKUPS things, and the candidate tables
+    plan         question + names and purpose of every table -> what to look up (always at
+                 least one thing, at most MAX_LOOKUPS), and the candidate tables
     more_tables  the same choice again, for a table the agent turned out to miss
 
 Each LLM call has a context of its own, so the agent never sees the tables that were not
@@ -10,6 +10,7 @@ chosen.
 """
 
 import logging
+import re
 
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -22,14 +23,23 @@ from prompt_tracking.prompt import Prompt
 
 from . import prompts, settings
 from .graph import RunContext, invoke
-from .tools import choose_tables, judge_scope, make_plan
+from .tools import LookupPlan, Workspace, choose_tables, judge_scope, make_plan
 
 log = logging.getLogger("sql_agent")
+STEPS = {"sql.scope.check": "customer_check", "sql.plan.lookups": "plan", "sql.plan.more_tables": "more_tables"}
+PLACEHOLDER = re.compile(r"\bX\b")  # as in the plan prompt's examples: "Revenue per year of customer X"
 
 
 class Plan(BaseModel):
-    lookups: list[str] = []  # empty for a simple question: the user's own words say it best
+    lookups: list[str] = []  # what each query finds; always at least one when it comes from plan()
+    how: list[str] = []  # per lookup: its tables and measure, for the agent
     tables: list[str] = []
+
+
+class Planned(BaseModel):
+    """What the LLM gave make_plan. A lookup given as plain text has no tables or measure."""
+
+    lookups: list[LookupPlan | str] = []
 
 
 class Choice(BaseModel):
@@ -40,14 +50,32 @@ async def plan(run: RunContext, config: RunnableConfig) -> Plan:
     """What to look up, and where. If that fails, the agent gets the question without tables and has
     to ask for them."""
     run.on_stage("explore")
+    await run.work.find_names(run.question)
     args = await _fill_in(run, config, prompts.PLAN, make_plan, tables=run.work.list_tables(),
+                          links=run.work.list_links(), names=prompts.names(run.work),
                           question=prompts.wrap_question(run.question))
     try:
-        planned = Plan.model_validate(args)
+        planned = Planned.model_validate(args)
     except ValidationError:
-        return Plan()
-    lookups = [" ".join(x.split()) for x in planned.lookups if x.strip()][:settings.MAX_LOOKUPS]
-    return Plan(lookups=lookups if len(lookups) > 1 else [], tables=run.work.known(planned.tables))
+        return Plan(lookups=[run.question])
+    items = [LookupPlan(find=x) if isinstance(x, str) else x for x in planned.lookups]
+    items = [x for x in items if x.find.strip()][:settings.MAX_LOOKUPS]
+    if not items or any(PLACEHOLDER.search(x.find) for x in items):
+        return Plan(lookups=[run.question])  # no plan, or the prompt's example copied: the question is the one lookup
+    tables = run.work.known([t for x in items for t in x.tables])
+    return Plan(lookups=[" ".join(x.find.split()) for x in items], how=[_how(x, run.work) for x in items],
+                tables=tables)
+
+
+def _how(item: LookupPlan, work: Workspace) -> str:
+    """"tables: orders -> order_details; measure: count of orders", with only real tables."""
+    parts = []
+    tables = work.known(item.tables)
+    if tables:
+        parts.append("tables: " + " -> ".join(tables))
+    if item.measure.strip():
+        parts.append("measure: " + " ".join(item.measure.split()).replace("<", "(").replace(">", ")"))
+    return "; ".join(parts)
 
 
 async def about_others(run: RunContext, config: RunnableConfig) -> bool | None:
@@ -114,6 +142,7 @@ async def _fill_in(
     messages = [SystemMessage(prompts.system_prompt(prompt, run.work, run.today)),
                 HumanMessage(prompt.user.format(**values))]
     message = await invoke(run, "planner", prompt, messages, [tool], settings.MAX_OUTPUT_TOKENS, config,
+                           step=STEPS.get(prompt.id, prompt.id),
                            must_call_tool=True, thinking=False)
     calls = message.tool_calls if message else []
     return next((c["args"] for c in calls if c["name"] == tool.name), None)

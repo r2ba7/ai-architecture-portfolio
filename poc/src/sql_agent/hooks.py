@@ -53,7 +53,7 @@ def emit(hooks: list[AgentHook], event: str, *args: Any) -> None:
             log.exception("Hook %s.%s failed", type(hook).__name__, event)
 
 
-def total(calls: list[LLMCallMetrics], total_latency_s: float) -> Metrics:
+def total(calls: list[LLMCallMetrics], total_latency_s: float, timings: dict[str, float] | None = None) -> Metrics:
     latency = sum(c.latency_s for c in calls)
     output = sum(c.output_tokens for c in calls)
     reasoning = [c.reasoning_tokens for c in calls if c.reasoning_tokens is not None]
@@ -67,4 +67,5 @@ def total(calls: list[LLMCallMetrics], total_latency_s: float) -> Metrics:
         tokens_per_second=round(output / latency, 1) if latency else None,
         total_latency_s=round(total_latency_s, 3),
         calls=calls,
+        timings={k: round(v, 1) for k, v in (timings or {}).items()},
     )

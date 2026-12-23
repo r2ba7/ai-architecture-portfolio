@@ -1,7 +1,7 @@
-"""Is an earlier question the same as a new one, close to it, or different? (sql_agent/reuse.py)
+"""Is an earlier question the same as a new one, or different? (sql_agent/reuse.py)
 
 evals/same_question.jsonl has pairs with traps: opened and unopened, most and least, orders and
-revenue. One half of the pairs ("tune") is for choosing the two limits, the other half ("check")
+revenue. One half of the pairs ("tune") is for choosing the limit, the other half ("check")
 only shows how good they are. What matters most is a wrong "same": the user would get the answer
 to another question.
 
@@ -28,12 +28,11 @@ from prompt_tracking.client import save_test_run
 from sql_agent import settings
 from sql_agent.llm import build_llm
 from sql_agent.prompts import SAME_QUERY, SAME_QUERY_TEXTS
-from sql_agent.reuse import LETTERS, TWO_LETTERS, decide, judge_reuse
+from sql_agent.reuse import TWO_LETTERS, judge_reuse
 from sql_agent.schemas import Reusable
 
 DATA = load("same_question")
 LIMITS_SAME = (0.34, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99)
-LIMITS_CLOSE = (0.2, 0.35, 0.5, 0.65, 0.8)
 
 
 @dataclass
@@ -44,15 +43,12 @@ class Result:
 
     @property
     def expected(self) -> Reusable:
-        """Documents only know same or different: a "close" pair is different there."""
-        wanted = self.row["expected"]
-        return "different" if self.row["agent"] == "documents" and wanted == "close" else wanted
+        """Only same or different: a pair marked "close" in the data is different."""
+        return "different" if self.row["expected"] == "close" else self.row["expected"]
 
     def verdict(self, *limits: float) -> Reusable:
-        if self.row["agent"] == "documents":
-            return "same" if self.probabilities["same"] >= (limits or (chat_settings.ANSWER_MIN_SAME,))[0] \
-                else "different"
-        return decide(self.probabilities, *limits)
+        default = chat_settings.ANSWER_MIN_SAME if self.row["agent"] == "documents" else settings.REUSE_MIN_SAME
+        return "same" if self.probabilities["same"] >= (limits or (default,))[0] else "different"
 
 
 def messages(row: dict) -> list:
@@ -83,8 +79,7 @@ async def main(tune: bool) -> bool:
     for row in DATA.rows:
         progress.step(row["new"], wrong)
         start = time.perf_counter()
-        letters = TWO_LETTERS if row["agent"] == "documents" else LETTERS
-        reuse, message = await judge_reuse(llm, messages(row), letters=letters)
+        reuse, message = await judge_reuse(llm, messages(row), letters=TWO_LETTERS)
         if not reuse.probabilities:
             print("Stopped: the model gave no probabilities. Is Qwen running?")
             return False
@@ -110,24 +105,17 @@ async def main(tune: bool) -> bool:
             save_test_run("same-question", f"{agent}, {half} half", [prompt], {
                 **s, "score": s["right"] / s["total"], "median_s": ms / 1000},
                 {"ANSWER_MIN_SAME": chat_settings.ANSWER_MIN_SAME} if agent == "documents" else
-                {"REUSE_MIN_SAME": settings.REUSE_MIN_SAME, "REUSE_MIN_CLOSE": settings.REUSE_MIN_CLOSE},
+                {"REUSE_MIN_SAME": settings.REUSE_MIN_SAME},
                 misses=misses, questions=[DATA])
     return not any(r.verdict() == "same" != r.expected for r in results)
 
 
 def show_limits(agent: str, results: list[Result]) -> None:
     print(f"{agent}, {len(results)} pairs of the tune half")
-    if agent == "documents":
-        for high in LIMITS_SAME:
-            s = score(results, high)
-            print(f"   same {high:.2f}: {s['right']} right, {s['wrong_same']} wrongly same, "
-                  f"{s['same_found']}/{s['same_total']} same found, {s['lost']} lost")
-        return
-    for low in LIMITS_CLOSE:
-        for high in LIMITS_SAME:
-            s = score(results, high, low)
-            print(f"   same {high:.2f} close {low:.2f}: {s['right']} right, {s['wrong_same']} wrongly same, "
-                  f"{s['same_found']}/{s['same_total']} same found, {s['lost']} lost")
+    for high in LIMITS_SAME:
+        s = score(results, high)
+        print(f"   same {high:.2f}: {s['right']} right, {s['wrong_same']} wrongly same, "
+              f"{s['same_found']}/{s['same_total']} same found, {s['lost']} lost")
 
 
 if __name__ == "__main__":

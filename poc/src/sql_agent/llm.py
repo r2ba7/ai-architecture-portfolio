@@ -82,8 +82,8 @@ async def call_llm(
     prompt: Prompt, max_tokens: int, config: RunnableConfig, must_call_tool: bool = False,
     thinking: bool = settings.ENABLE_THINKING,
 ) -> tuple[AIMessage, LLMCallMetrics]:
-    bound = llm.bind_tools(
-        tools, tool_choice="required" if must_call_tool else "auto", parallel_tool_calls=True)
+    bound = llm.bind_tools(  # no tools (the writer): a plain call
+        tools, tool_choice="required" if must_call_tool else "auto", parallel_tool_calls=True) if tools else llm
     started_at, start = time.time(), time.perf_counter()
     try:
         message = await bound.ainvoke(

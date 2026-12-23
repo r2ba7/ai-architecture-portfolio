@@ -40,7 +40,7 @@ Every model is its own service with a health check. On the PoC laptop (RTX 3060,
 | Qwen (llama.cpp) | Qwen3.5-4B, Q4_K_M, 8k context | GPU | every LLM step |
 | Embedding | BAAI/bge-base-en-v1.5, 768 dimensions | CPU | ingestion and search: one model version for both |
 | Reranker | BAAI/bge-reranker-base (cross-encoder) | GPU, fp16 | ordering the search results |
-| Guard | Horizon-Labs prompt-injection-guard-small (8-bit ONNX), SQLQueryShield | CPU | prompt injection in messages, malicious SQL |
+| Guard | Horizon-Labs prompt-injection-guard-small (8-bit ONNX) | CPU | prompt injection in messages |
 | Decision (off) | OpenDecider-nano | GPU | was the router; Qwen with one letter is better (259/271 against 232) |
 
 Model revisions are pinned. Swapping a model is a setting (`*_MODEL_ID`).

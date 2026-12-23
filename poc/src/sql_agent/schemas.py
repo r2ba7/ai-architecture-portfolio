@@ -15,7 +15,7 @@ Status = Literal["answered", "refused", "unanswerable", "failed"]
 
 Node = Literal["planner", "agent", "validator"]
 # Can an earlier question be reused for this one? (reuse.py)
-Reusable = Literal["same", "close", "different"]
+Reusable = Literal["same", "different"]
 Verdict = Literal["approved", "rejected", "no_verdict"]
 
 # What the agent is doing right now, reported while it works.
@@ -74,6 +74,8 @@ class LLMCallMetrics(BaseModel):
     """One LLM call. Fields the provider doesn't report are None."""
 
     node: Node
+    # customer_check, reuse_judge, plan, more_tables, write_query, repair or write_answer
+    step: str = ""
     prompt_id: str
     prompt_fingerprint: str  # changes with any of its text
     provider: str
@@ -104,6 +106,8 @@ class Metrics(BaseModel):
     tokens_per_second: float | None
     total_latency_s: float
     calls: list[LLMCallMetrics]
+    # Code steps, in ms for the whole question: finding the names, the database
+    timings: dict[str, float] = {}
 
 
 class Step(BaseModel):
@@ -127,8 +131,9 @@ class QueryReport(BaseModel):
     rows: list[list[Any]] = []  # at most settings.REPORT_ROWS
     row_count: int = 0
     truncated: bool = False  # there were more rows than row_count
+    total: int | None = None  # all rows, if there were more (from a COUNT query)
     started_at: float = 0  # Unix time
-    duration_ms: int = 0
+    duration_ms: int = 0  # in the database, with the COUNT query if there was one
 
 
 class PartReport(BaseModel):

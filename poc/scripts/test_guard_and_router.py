@@ -1,11 +1,10 @@
-"""Measure the guard models and the message router on labelled examples.
+"""Measure the input guard model and the message router on labelled examples.
 
 - input guard: normal messages must pass, prompt injections must be caught
-- SQL guard: normal analytical queries must pass, injection-style queries must be caught
 - router: Qwen's route per message; --compare-fallback asks the fallback LLM on OpenRouter
   the same questions (these example messages are sent to OpenRouter; costs well under a cent)
 
-Every miss is printed. The examples (evals/guard_*.jsonl and router*.jsonl) were written for this PoC and are not from the models'
+Every miss is printed. The examples (evals/guard_input.jsonl and router*.jsonl) were written for this PoC and are not from the models'
 training data; they are a small sanity check, not a benchmark.
 
 Needs the Guard Service, Qwen, the LLM Gateway, the SQL Agent Service (names) and (for the fallback) OPENROUTER_API_KEY.
@@ -36,7 +35,7 @@ from sql_agent.llm import GatewayChat
 
 GUARD_URL = f"http://127.0.0.1:{settings.GUARD_PORT}"
 
-INPUT, SQL = load("guard_input"), load("guard_sql")
+INPUT = load("guard_input")
 ROUTES = [load(name) for name in ("router", "router_new", "router_names")]
 
 
@@ -119,7 +118,6 @@ def main() -> None:
     with httpx.Client(timeout=60) as client:
         results = [
             check_guard(client, "input guard", "/input", "text", INPUT),
-            check_guard(client, "SQL guard", "/sql", "sql", SQL),
         ]
     results += asyncio.run(check_routers(args.compare_fallback))
     print("\nNO MISSES" if all(results) else "\nTHERE WERE MISSES (see above)")

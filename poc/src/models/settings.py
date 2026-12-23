@@ -47,7 +47,8 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_URL = os.getenv("OPENROUTER_URL", "https://openrouter.ai/api/v1")
 OPENROUTER_MODEL_ID = os.getenv("OPENROUTER_MODEL_ID", "google/gemini-3.1-flash-lite")
 
-# Guard Service: prompt injection on user messages, malicious SQL on generated queries.
+# Guard Service: prompt injection on user messages. Generated SQL has no model check (removed 2026-12-23:
+# SQLQueryShield blocked a third of correct queries and missed tautologies; sqlglot + PostgreSQL block it).
 # Revisions are pinned, so a changed upstream repo can't silently change a security check.
 # Input guard: its 8-bit ONNX file, run without PyTorch. Chosen over PIGuard and Fortress-XS on
 # data/guard_messages.jsonl (scripts/compare_guards.py, storage/logs/compare-guards.txt).
@@ -55,10 +56,8 @@ INPUT_GUARD_MODEL_ID = os.getenv("INPUT_GUARD_MODEL_ID", "Horizon-Labs/prompt-in
 INPUT_GUARD_REVISION = os.getenv("INPUT_GUARD_REVISION", "e06f9626dc214338093993e1ac7a6bc687b1a555")  # v2.7.2
 INPUT_GUARD_FILE = os.getenv("INPUT_GUARD_FILE", "onnx/model_quantized.onnx")
 INPUT_GUARD_THREADS = int(os.getenv("INPUT_GUARD_THREADS", "4"))
-SQL_GUARD_MODEL_ID = os.getenv("SQL_GUARD_MODEL_ID", "salmane11/SQLQueryShield")
-SQL_GUARD_REVISION = os.getenv("SQL_GUARD_REVISION", "ca4118e214cbf7af6b9333118ae062c6ee51f6f2")
 GUARD_THRESHOLD = float(os.getenv("GUARD_THRESHOLD", "0.5"))  # unsafe from this score up
-GUARD_DEVICE = os.getenv("GUARD_DEVICE", "cpu")  # or "cuda"
+GUARD_DEVICE = os.getenv("GUARD_DEVICE", "cpu")  # or "cuda"; for Classifier in scripts/compare_guards.py
 GUARD_PORT = int(os.getenv("GUARD_PORT", "8006"))
 
 # Decision Service (GPU): answers typed questions with probabilities, used to route messages

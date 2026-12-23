@@ -54,8 +54,8 @@ SET_CONFIG = sql.SQL("FUNCTION pg_catalog.set_config(text, text, boolean)")
 # all the agent knows about it. Examples have the real format, but details of a person or customer
 # are made up, because a customer's agent reads them too.
 COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
-    "customers": ("Companies that buy from us", {
-        "customer_id": "code of the customer, always 5 capital letters, e.g. ABCDE. Not the company name",
+    "customers": ("Companies that buy from us. One row per company", {
+        "customer_id": "code of the customer: 5 capital letters. Not the company name",
         "company_name": "full company name, e.g. Example Foods Ltd. Not the 5-letter code",
         "contact_name": "full name of the contact person, e.g. Jane Example",
         "contact_title": "job title of the contact person, e.g. Sales Representative, Owner",
@@ -67,14 +67,15 @@ COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
         "phone": "phone number as text, e.g. (030) 555-0100",
         "fax": "fax number as text, e.g. (030) 555-0101; NULL = none",
     }),
-    "orders": ("Order headers: who ordered, when, shipping. Amounts are in order_details", {
+    "orders": ("One row per order: who ordered, which employee handled it, when, shipping. "
+               "Products, units and amounts are in order_details", {
         "order_id": "order number, e.g. 10248",
-        "customer_id": "code of the customer who placed the order, 5 capital letters, e.g. ABCDE",
-        "employee_id": "number of the employee who handled the order, 1 to 9",
+        "customer_id": "code of the customer who placed the order: 5 capital letters",
+        "employee_id": "number of the employee who handled (sold) the order, 1 to 9",
         "order_date": "when it was placed, with time, e.g. 2023-10-28 00:09:48",
         "required_date": "delivery deadline, with time; late if shipped_date is after it",
         "shipped_date": "when it was shipped, with time; NULL = not shipped yet",
-        "ship_via": "number of the shipper, 1 to 3",
+        "ship_via": "shipper_id of its shipper, 1 to 3; \"shipped by X\" = every order with shipper X, shipped or not",
         "freight": "shipping cost of the order in dollars, e.g. 32.5",
         "ship_name": "recipient, usually the customer's company name, e.g. Example Foods Ltd",
         "ship_address": "street it was shipped to, e.g. 12 Example Street",
@@ -84,21 +85,23 @@ COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
         "ship_country": "country it was shipped to, e.g. France, UK, USA",
     }),
     "order_details": (
-        "Order lines: one row per product in an order. "
+        "Order lines: one row per product in an order, so an order has several rows. What was sold: "
+        "product, units, price, discount. No date or customer: those are in orders (join on order_id). "
         "Line amount (sales, revenue, order total) = unit_price * quantity * (1 - discount)", {
             "order_id": "order number, e.g. 10248",
             "product_id": "number of the product, e.g. 11",
             "unit_price": "price per unit charged on this order in dollars, e.g. 14",
-            "quantity": "units ordered, e.g. 12",
+            "quantity": "units of the product on this line, e.g. 12; units sold = SUM(quantity)",
             "discount": "fraction from 0 to 0.25, e.g. 0.15 = 15%",
         }),
-    "products": ("Product catalog: current prices and stock", {
+    "products": ("Product catalog: name, supplier, category, current list price and stock. "
+                 "What was sold is in order_details", {
         "product_id": "number of the product, e.g. 11",
         "product_name": "name of the product, e.g. Chai",
         "supplier_id": "number of the company that supplies it, e.g. 5",
         "category_id": "number of its category, 1 to 8",
         "quantity_per_unit": "packaging, e.g. 24 - 12 oz bottles",
-        "unit_price": "current list price in dollars, e.g. 18",
+        "unit_price": "current list price in dollars, e.g. 18. Sales use order_details.unit_price",
         "units_in_stock": "stock now, e.g. 39; 0 = out of stock",
         "units_on_order": "units already ordered from the supplier, e.g. 40",
         "reorder_level": "reorder when stock falls to this, e.g. 10",
@@ -111,7 +114,7 @@ COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
         "description": "what the category contains, e.g. Seaweed and fish",
         "picture": "binary image, never select it",
     }),
-    "shippers": ("Shipping companies", {
+    "shippers": ("Shipping companies. orders.ship_via is their shipper_id", {
         "shipper_id": "number of the shipper, 1 to 3",
         "company_name": "one of: Federal Shipping, Speedy Express, United Package",
         "phone": "phone number as text, e.g. (503) 555-0100",
@@ -130,7 +133,7 @@ COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
         "fax": "fax number as text; NULL = none",
         "home_page": "website as text, e.g. #EXAMPLE.HTM#; NULL = none",
     }),
-    "employees": ("Our employees", {
+    "employees": ("Our employees. The orders they handled: orders.employee_id", {
         "employee_id": "number of the employee, 1 to 9",
         "last_name": "family name only, e.g. Example",
         "first_name": "first name only, e.g. Jane",
@@ -169,7 +172,7 @@ COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
         "customer_desc": "what the type means",
     }),
     "customer_customer_demo": ("Which types each customer has. Empty: no types are recorded", {
-        "customer_id": "code of the customer, 5 capital letters, e.g. ABCDE",
+        "customer_id": "code of the customer: 5 capital letters",
         "customer_type_id": "code of the customer type",
     }),
 }

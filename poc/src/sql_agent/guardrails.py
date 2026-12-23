@@ -22,10 +22,20 @@ DIALECT = "postgres"
 logging.getLogger("sqlglot").setLevel(logging.ERROR)  # its warnings would log rejected SQL
 MAX_SQL_CHARS = 4000
 MAX_NODES = 1500
+MAX_REPAIRS = 3  # column names code corrects in one query
+SAME_NAME = 0.9  # how alike a wrong column name and the real one must be for code to correct it
 
 
 class SqlRejected(Exception):
     """The query broke a rule. The message is written for the model, so it can correct itself."""
+
+
+class UnknownColumn(SqlRejected):
+    """A column that doesn't exist. fix: the one real column it is clearly meant to be, or None."""
+
+    def __init__(self, message: str, column: exp.Column, fix: str | None) -> None:
+        super().__init__(message)
+        self.column, self.fix = column, fix
 
 
 @dataclass(frozen=True)
@@ -34,6 +44,8 @@ class ValidatedQuery:
     written: str  # the same query without it, for showing to a model
     tables: tuple[str, ...]
     columns: tuple[str, ...]
+    rows: int = 0  # at most this many rows are shown; one more is fetched to know if there are more
+    repairs: tuple[str, ...] = ()  # what code corrected, e.g. "orderdate -> order_date"
 
 
 # Structure, operators and literals.
@@ -89,12 +101,13 @@ READ_ONLY = "Only one SELECT statement is allowed (read-only). Nothing can be ch
 
 
 def validate(query: str, role: str, catalog: dict[str, Table], max_rows: int) -> ValidatedQuery:
-    """Return the query that may run, or raise SqlRejected."""
+    """Return the query that may run, or raise SqlRejected. Its own LIMIT stays, up to max_rows."""
     allowed = {t: catalog[t] for t in tables_for(role) if t in catalog}
     tree = _parse(query)
-    _check(tree, allowed)
+    repairs = _repair_columns(tree, allowed)
+    _cast_round(tree)
     written = tree.sql(dialect=DIALECT, comments=False)
-    _enforce_limit(tree, max_rows)
+    rows = _enforce_limit(tree, max_rows)
     rendered = tree.sql(dialect=DIALECT, comments=False)
     # The rendering is what runs, so it must pass the same checks and be stable.
     again = _parse(rendered)
@@ -104,7 +117,32 @@ def validate(query: str, role: str, catalog: dict[str, Table], max_rows: int) ->
     ctes = {c.alias_or_name for c in tree.find_all(exp.CTE)}
     tables = sorted({t.name.lower() for t in tree.find_all(exp.Table) if t.name.lower() in allowed})
     columns = sorted({c.name for c in tree.find_all(exp.Column) if c.name} - ctes)
-    return ValidatedQuery(rendered, written, tuple(tables), tuple(columns))
+    return ValidatedQuery(rendered, written, tuple(tables), tuple(columns), rows, tuple(repairs))
+
+
+def _repair_columns(tree: exp.Expression, allowed: dict[str, Table]) -> list[str]:
+    """Check the query. A column name that is clearly one real column misspelled (orderdate for
+    order_date) is corrected by code, which saves an LLM call. Raises SqlRejected for anything else."""
+    repairs: list[str] = []
+    while True:
+        try:
+            _check(tree, allowed)
+            return repairs
+        except UnknownColumn as e:
+            if e.fix is None or len(repairs) >= MAX_REPAIRS:
+                raise
+            repairs.append(f"{e.column.name} -> {e.fix}")
+            e.column.set("this", exp.to_identifier(e.fix))
+
+
+def _cast_round(tree: exp.Expression) -> None:
+    """PostgreSQL has ROUND(x, n) only for numeric, so a float would fail: code casts it first."""
+    for node in list(tree.find_all(exp.Round)):
+        value = node.this
+        if node.args.get("decimals") is None or (
+                isinstance(value, exp.Cast) and value.to.this == exp.DataType.Type.DECIMAL):
+            continue
+        node.set("this", exp.Cast(this=value.copy(), to=exp.DataType.build("numeric", dialect=DIALECT)))
 
 
 def _parse(query: str) -> exp.Expression:
@@ -175,7 +213,8 @@ def _check_tables(tree: exp.Expression, allowed: dict[str, Table]) -> None:
         if not schema and name in visible_ctes(table):
             continue
         if name not in allowed:
-            raise SqlRejected(f"Table {_short(name)} is not available.{_closest(name, allowed)}")
+            raise SqlRejected(f"Table {_short(name)} is not available.{_closest(name, allowed)} If the "
+                              "question needs it, call cannot_answer with not_in_database.")
         uses_data = True
     if not uses_data:
         raise SqlRejected("The query must read from at least one table.")
@@ -255,22 +294,27 @@ def _check_columns(tree: exp.Expression, allowed: dict[str, Table]) -> None:
             if name in sources and name not in real | outputs:
                 raise SqlRejected(f"{_short(name)} is a table, not a column. Name its columns.")
         if name not in valid:
-            raise SqlRejected(f"Column {_short(name)} does not exist in {where}."
-                              f"{_closest(name, valid - FUNCTION_NAMES)}"
-                              f"{_elsewhere(name, allowed)}")
+            options = valid - FUNCTION_NAMES
+            alike = difflib.get_close_matches(name, sorted(options), n=2, cutoff=SAME_NAME)
+            raise UnknownColumn(f"Column {_short(name)} does not exist in {where}."
+                                f"{_closest(name, options)}{_elsewhere(name, allowed)}",
+                                column, alike[0] if len(alike) == 1 else None)
 
 
-def _enforce_limit(tree: exp.Expression, max_rows: int) -> None:
-    """Cap the outer LIMIT. One extra row tells us whether the result was cut."""
+def _enforce_limit(tree: exp.Expression, max_rows: int) -> int:
+    """Set the outer LIMIT and return how many rows to show. The query's own LIMIT stays, up to
+    max_rows. One extra row tells us whether the result was cut."""
     limit = tree.args.get("limit")
+    rows = max_rows
     if limit is not None:
         value = limit.expression
-        if isinstance(value, exp.Literal) and not value.is_string and value.this.isdigit():
-            if int(value.this) <= max_rows:
-                return
-        else:
+        if not (isinstance(value, exp.Literal) and not value.is_string and value.this.isdigit()):
             raise SqlRejected("LIMIT must be a plain number.")
-    tree.set("limit", exp.Limit(expression=exp.Literal.number(max_rows + 1)))
+        if int(value.this) <= max_rows:
+            return int(value.this)
+        rows = max_rows
+    tree.set("limit", exp.Limit(expression=exp.Literal.number(rows + 1)))
+    return rows
 
 
 def _name(identifier: exp.Expression | str) -> str:

@@ -1,4 +1,5 @@
-"""The two guard classifiers: prompt injection (Horizon-Labs guard small) and malicious SQL (SQLQueryShield)."""
+"""Guard classifiers. The service runs the ONNX prompt-injection guard (Horizon-Labs guard small);
+Classifier (PyTorch) is kept for scripts/compare_guards.py, which compares other guards with it."""
 
 from pathlib import Path
 
@@ -7,10 +8,6 @@ import onnxruntime
 import torch
 from huggingface_hub import snapshot_download
 from tokenizers import Tokenizer
-from transformers import (
-    AutoModelForSequenceClassification,
-    AutoTokenizer,
-)
 
 from .. import settings
 
@@ -78,10 +75,3 @@ def load_input_guard() -> OnnxClassifier:
         allow_patterns=[settings.INPUT_GUARD_FILE, "tokenizer.json"]))
     return OnnxClassifier(folder, settings.INPUT_GUARD_FILE, window=2048, stride=512)
 
-
-def load_sql_guard() -> Classifier:
-    """Labels: 0 = SAFE, 1 = MALICIOUS. Trained on queries of up to 128 tokens."""
-    repo, revision = settings.SQL_GUARD_MODEL_ID, settings.SQL_GUARD_REVISION
-    model = AutoModelForSequenceClassification.from_pretrained(repo, revision=revision, dtype=settings.torch_dtype(settings.GUARD_DEVICE))
-    tokenizer = AutoTokenizer.from_pretrained(repo, revision=revision)
-    return Classifier(model, tokenizer, window=128, stride=32)

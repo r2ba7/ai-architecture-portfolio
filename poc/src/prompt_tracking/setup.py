@@ -54,7 +54,6 @@ def models() -> Data:
         f"embedding: {m.EMBEDDING_MODEL_ID}, revision {_hub_revision(m.EMBEDDING_MODEL_ID)}",
         f"reranker: {m.RERANKER_MODEL_ID}, revision {_hub_revision(m.RERANKER_MODEL_ID)}",
         f"input guard: {m.INPUT_GUARD_MODEL_ID}, revision {m.INPUT_GUARD_REVISION}",
-        f"SQL guard: {m.SQL_GUARD_MODEL_ID}, revision {m.SQL_GUARD_REVISION}",
         f"decision: {m.DECISION_MODEL_ID}, revision {m.DECISION_REVISION}",
         f"keywords: {ingestion_settings.BM25_MODEL_ID}",
     ]

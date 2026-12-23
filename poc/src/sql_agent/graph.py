@@ -1,22 +1,28 @@
-"""The agent as a LangGraph graph. It starts with the plan (see planner.py): what to look up, and the
-schema of the candidate tables. A broad question gets all its queries in one reply, then one answer
-and one check, because every LLM call takes time on the shared GPU.
+"""The agent as a LangGraph graph. It starts with the plan (see planner.py): what to look up, the
+schema of the candidate tables and the names in the question. A broad question gets all its queries
+in one reply, then one answer, because every LLM call takes time on the shared GPU.
 
-    agent <-> tools            reasoning loop: query, read errors, ask for a table
-    agent  -> check            code check of a draft: was a query run, are its numbers real?
-    check  -> review           a second LLM call with a fresh context judges the draft. Not needed
-                               if the queries answered the same question before (Workspace.ready)
-    review -> agent            its feedback starts one more bounded round
-    any budget used up -> takeover <-> takeover_tools
-                               the validator finishes the task from a compact hand-off;
-                               its answer is reviewed as well
-    ... -> finalize            builds the answer; without an executed query there is none
+    agent <-> tools            write queries, run them; a failed query is repaired, at most
+                               MAX_REPAIRS times, with reasoning
+    tools  -> write            code decides that querying is done, without an LLM call: every
+                               query of the last batch succeeded (an empty result is a result too),
+                               none has a note for the agent, and there is a result for every
+                               planned lookup
+    agent  -> finished         the agent stopped by itself: did a query succeed? If not, back to
+                               the agent once
+    write  -> check            the answer is written in a fresh context: the question and the
+                               latest result of each query, nothing else. Code checks its numbers;
+                               a problem goes back to the writer once
+    ... -> finalize            builds the answer; without an executed query there is none. If the
+                               time or the LLM calls ran out before an answer, the user gets the
+                               results so far and what is missing
 
-It always ends: LLM calls, steps, queries, tokens, revisions, nudges and time are all limited.
+The queries of an earlier question that asked the same (run_ready) go straight to the writer.
+
+It always ends: LLM calls, steps, queries, tokens, repairs, nudges and time are all limited.
 """
 
 import asyncio
-import json
 import re
 import time
 from collections.abc import Callable
@@ -37,10 +43,10 @@ from . import prompts, settings
 from .grounding import ungrounded_numbers, without_ungrounded
 from .hooks import AgentHook, emit
 from .llm import GatewayChat, call_llm
-from .prompts import RETRY_TEXTS, REVIEWER_HAD_SAID
+from .prompts import RETRY_TEXTS, WRITE_RETRY
 from .schemas import LLMCallMetrics, Node, Stage, Status, Step, Verdict
 from .tables import CUSTOMER_ROLE
-from .tools import AGENT_TOOLS, ERROR, NO_QUERIES_LEFT, REVIEW_TOOLS, TAKEOVER_TOOLS, Workspace, render
+from .tools import AGENT_TOOLS, ERROR, NO_QUERIES_LEFT, NOTE, Workspace, render
 
 MIN_OUTPUT_TOKENS = 400  # less room than this is not worth a call
 RECURSION_LIMIT = 80  # backstop; the budgets end the run long before
@@ -52,6 +58,9 @@ REFUSALS = {
 }
 WRITTEN_REFUSAL = re.compile(r"cannot_answer\W+(?:with\W+)?(?:reason\W+)?(\w+)")
 FAILED = "I couldn't find a reliable answer to this question in the order database."
+STOPPED = "I ran out of time before I could finish the answer. Here is what the database returned:"
+NOT_FOUND_IN_TIME = "Not looked up in time:"
+NOT_FOUND_COUNT = "{left} of the {all} parts of the question."
 
 
 @dataclass
@@ -69,6 +78,8 @@ class RunContext:
     hooks: list[AgentHook]
     deadline: float
     on_stage: Callable[[Stage], None]
+    max_calls: int = settings.SIMPLE_MAX_LLM_CALLS  # all LLM calls of the question
+    started: float = 0.0  # time.monotonic() when the question came in
     calls: list[LLMCallMetrics] = field(default_factory=list)
     steps: list[Step] = field(default_factory=list)
 
@@ -87,26 +98,25 @@ class RunContext:
     @property
     def used_up(self) -> bool:
         """No time or no LLM calls left for this question."""
-        return self.time_left <= 1 or len(self.calls) >= settings.MAX_LLM_CALLS
+        return self.time_left <= 1 or len(self.calls) >= self.max_calls
 
 
 class State(TypedDict, total=False):
     messages: list[BaseMessage]  # the agent's conversation, only ever appended to
+    writing: list[BaseMessage]  # the writer's conversation: the question and the results
+    write_now: bool  # the results are there: go to the writer
+    reply: str  # the agent's last text reply ("done", or a refusal written as text)
     steps_left: int
     tokens_used: int  # agent input + output, all calls
     context: int  # estimated size of the agent's next prompt
-    draft: str
+    repairs: int  # agent calls that repaired a failed query
+    draft: str  # the writer's answer
     refusal: str  # cannot_answer reason
     explanation: str
     problem: str  # why the agent had to stop
     nudged: list[str]
     told_no_queries: bool
-    revised: bool
-    took_over: bool
-    verdict: Verdict
-    feedback: str
-    takeover_messages: list[BaseMessage]
-    takeover_steps_left: int
+    verdict: Verdict  # approved: the draft passed the code checks
     done: bool
     status: Status
     answer: str
@@ -124,13 +134,32 @@ def stage_of(work: Workspace) -> Stage:
     return "write_query"
 
 
+def query_failed(messages: list[BaseMessage]) -> bool:
+    """Did a query of the last tool calls fail? Then the next call repairs it."""
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            return False
+        if message.name == "run_query" and message.text.startswith(ERROR):
+            return True
+    return False
+
+
+def thinking_for(messages: list[BaseMessage]) -> bool:
+    """Reasoning only for the repair of a failed query (unless it is switched on for every call)."""
+    return settings.ENABLE_THINKING or (settings.REPAIR_THINKING and query_failed(messages))
+
+
+def output_tokens(base: int, thinking: bool) -> int:
+    return base + settings.REASONING_TOKENS if thinking else base
+
+
 def estimate_tokens(text: str) -> int:
     return len(text) // 3 + 8  # on the safe side for table-like text
 
 
 async def invoke(
     run: RunContext, node: Node, prompt: Prompt, messages: list[BaseMessage], tools: list[BaseTool],
-    max_tokens: int, config: RunnableConfig, **options: bool,
+    max_tokens: int, config: RunnableConfig, step: str = "", **options: bool,
 ) -> AIMessage | None:
     """One LLM call with metrics. None means the question's time or its LLM calls are used up."""
     if run.used_up:
@@ -142,6 +171,7 @@ async def invoke(
                 max_tokens=max_tokens, config=config, **options)
     except TimeoutError:
         return None
+    metrics.step = step
     run.calls.append(metrics)
     emit(run.hooks, "on_llm_call", run.run_id, metrics)
     return message
@@ -180,15 +210,10 @@ async def run_tools(
 
 
 async def first_messages(run: RunContext) -> list[BaseMessage]:
-    messages: list[BaseMessage] = [
+    return [
         SystemMessage(prompts.system_prompt(prompts.AGENT, run.work, run.today)),
         HumanMessage(prompts.task(run.question, run.work)),
     ]
-    if run.work.example:
-        # The call is always needed, so it doesn't cost the model a step of its own.
-        call = AIMessage("", tool_calls=[{"name": "similar_query", "args": {}, "id": "similar_query"}])
-        messages += [call, *await run_tools(run, "agent", call, ("similar_query",))]
-    return messages
 
 
 async def run_ready(run: RunContext) -> State | None:
@@ -202,7 +227,7 @@ async def run_ready(run: RunContext) -> State | None:
     if not run.work.ready_worked:
         return None
     messages += [call, *results]
-    return {"messages": messages, "context": sum(estimate_tokens(m.text) for m in messages)}
+    return {"messages": messages, "context": sum(estimate_tokens(m.text) for m in messages), "write_now": True}
 
 
 def max_output_tokens(work: Workspace) -> int:
@@ -220,26 +245,36 @@ async def agent(state: State, runtime: Run, config: RunnableConfig) -> State:
     if room < MIN_OUTPUT_TOKENS or used >= settings.MAX_TOTAL_TOKENS:
         return {"messages": messages, "problem": "no tokens left"}
 
-    run.on_stage("fix_answer" if state.get("revised") else stage_of(run.work))
+    repairs = state.get("repairs", 0) + query_failed(messages)
+    if repairs > settings.MAX_REPAIRS:
+        return {"messages": messages, "problem": "a query failed after every repair"}
+    run.on_stage(stage_of(run.work))
+    thinking = thinking_for(messages)
     message = await invoke(run, "agent", prompts.AGENT, messages, run.pick(AGENT_TOOLS),
-                           min(max_output_tokens(run.work), room), config)
+                           min(output_tokens(max_output_tokens(run.work), thinking), room), config,
+                           step=agent_step(messages, run.work), thinking=thinking)
     if message is None:
         return {"messages": messages, "problem": "no time or LLM calls left"}
     call = run.calls[-1]
     update: State = {
         "messages": [*messages, message],
         "steps_left": steps_left - 1,
+        "repairs": repairs,
         "tokens_used": used + call.input_tokens + call.output_tokens,
         "context": call.input_tokens + call.output_tokens,
-        "draft": "",
+        "reply": "",
         "problem": "",
     }
     if not message.tool_calls and not message.invalid_tool_calls:
-        if call.finish_reason == "length":
-            update["problem"] = "its output was cut off"
-        else:
-            update["draft"] = message.text.strip()
+        update["reply"] = message.text.strip()  # "done", or anything else: the writer takes over
     return update
+
+
+def agent_step(messages: list[BaseMessage], work: Workspace) -> str:
+    """The metrics name of an agent call."""
+    if query_failed(messages):
+        return "repair"
+    return "check_results" if work.successes else "write_query"
 
 
 async def tools(state: State, runtime: Run) -> State:
@@ -257,139 +292,80 @@ async def tools(state: State, runtime: Run) -> State:
         if state.get("told_no_queries"):
             update["problem"] = "no queries left"  # it was told, and still asks for more
         update["told_no_queries"] = True
+    elif queries_done(results, run.work):
+        update["write_now"] = True
     return update
+
+
+def queries_done(results: list[ToolMessage], work: Workspace) -> bool:
+    """Querying is done when the last batch was only queries, all of them ran (an empty result is a
+    result too, unless the tool asks to consider cannot_answer), none has a note for the agent (such
+    as "join the name"), and every planned lookup has a result."""
+    return (bool(results) and all(r.name == "run_query" for r in results)
+            and not any(r.text.startswith(ERROR) or "cannot_answer" in r.text or NOTE in r.text
+                        for r in results)
+            and len(latest_results(work)) >= max(len(work.lookups), 1))
+
+
+def finished(state: State, runtime: Run) -> State:
+    """The agent stopped querying. Without a successful query it is sent back once."""
+    run = runtime.context
+    written = _written_refusal(state.get("reply", ""))
+    if written:
+        return {"refusal": written, "problem": ""}
+    if run.work.successes:
+        return {"problem": ""}
+    nudged = state.get("nudged", [])
+    if "no_query" not in nudged:
+        text = RETRY_TEXTS["retry_no_query"]
+        return {"nudged": [*nudged, "no_query"], "problem": "nudge",
+                "messages": [*state["messages"], HumanMessage(text)],
+                "context": state["context"] + estimate_tokens(text)}
+    return {"problem": "it gave no answer based on a query"}
+
+
+def latest_results(work: Workspace) -> list:
+    """The last result of every purpose (a query run again counts once), in order."""
+    latest = {a.purpose.strip().lower() or a.sql: a for a in work.successes}
+    return list(latest.values())
+
+
+async def write(state: State, runtime: Run, config: RunnableConfig) -> State:
+    """The answer, from the question and the results only."""
+    run = runtime.context
+    writing = state.get("writing") or [
+        SystemMessage(prompts.write_system(run.work, run.today)),
+        HumanMessage(prompts.write_task(run.question, [(a.purpose, render(a.result))
+                                                       for a in latest_results(run.work)])),
+    ]
+    room = settings.CONTEXT_TOKENS - sum(estimate_tokens(m.text) for m in writing)
+    if room < MIN_OUTPUT_TOKENS:
+        return {"writing": writing, "draft": "", "problem": "no tokens left"}
+    run.on_stage("write_answer")
+    message = await invoke(run, "agent", prompts.WRITE, writing, [],
+                           min(max_output_tokens(run.work), room), config, step="write_answer")
+    if message is None:
+        return {"writing": writing, "draft": "", "problem": "no time or LLM calls left"}
+    if run.calls[-1].finish_reason == "length":
+        return {"writing": writing, "draft": "", "problem": "its output was cut off"}
+    return {"writing": [*writing, message], "draft": message.text.strip(), "problem": ""}
 
 
 def check(state: State, runtime: Run) -> State:
-    """Deterministic checks of a draft. Each kind of problem is sent back to the agent once."""
+    """Deterministic checks of the written answer. Each kind of problem goes back to the writer once."""
     run = runtime.context
-    written = _written_refusal(state["draft"])
-    if written:
-        return {"refusal": written, "draft": "", "problem": ""}
     nudged = state.get("nudged", [])
     missing = ungrounded_numbers(state["draft"], run.work.successes, run.given)
-    if not run.work.successes:
-        kind, text = "no_query", RETRY_TEXTS["retry_no_query"]
-    elif not state["draft"]:
-        kind, text = "empty", RETRY_TEXTS["retry_empty"]
+    if not state["draft"]:
+        kind, text = "empty", WRITE_RETRY["write_empty"]
     elif missing:
-        kind, text = "numbers", RETRY_TEXTS["retry_numbers"].format(
-            numbers=", ".join(missing[:8]))
-    elif run.work.ready and run.work.ready_worked:
-        # The queries are of a checked answer to the same question, and the numbers are theirs.
+        kind, text = "numbers", WRITE_RETRY["write_numbers"].format(numbers=", ".join(missing[:8]))
+    else:
         return {"problem": "", "verdict": "approved", "done": True}
-    else:
-        return {"problem": ""}
     if kind not in nudged:
-        return {"nudged": [*nudged, kind], "problem": "nudge",
-                "messages": [*state["messages"], HumanMessage(text)],
-                "context": state["context"] + estimate_tokens(text)}
-    return {"problem": "" if kind == "numbers" else "it gave no answer based on a query"}
-
-
-# --- validator ----------------------------------------------------------------------------------
-
-
-async def review(state: State, runtime: Run, config: RunnableConfig) -> State:
-    """A separate LLM call, with a fresh context, approves the draft or asks for a fix."""
-    run = runtime.context
-    run.on_stage("check_answer")
-    state = {**state, "draft": confirmed(state.get("draft", ""), run)}
-    if state.get("refusal"):
-        prompt = prompts.REVIEW_REFUSAL
-        text = prompts.refusal_handoff(
-            run.question, run.work, state["refusal"], state.get("explanation", ""))
-    else:
-        prompt, text = prompts.REVIEW, prompts.handoff(run.question, run.work, state["draft"])
-    messages = [SystemMessage(prompts.system_prompt(prompt, run.work, run.today)), HumanMessage(text)]
-    # If reasoning uses up the output tokens, ask again for the bare verdict.
-    for thinking in (settings.ENABLE_THINKING, False):
-        message = await invoke(run, "validator", prompt, messages, run.pick(REVIEW_TOOLS),
-                               settings.MAX_OUTPUT_TOKENS,
-                               config, must_call_tool=True, thinking=thinking)
-        if message is None:
-            break
-        results = await run_tools(run, "validator", message, REVIEW_TOOLS)
-        verdict = _accepted_call(message, results, "verdict")
-        if verdict and verdict["decision"] == "fix":
-            return _rejected(state, run, verdict["feedback"])
-        if verdict:
-            return {"verdict": "approved", "feedback": "", "done": True, "draft": state["draft"]}
-    return {"verdict": "no_verdict", "done": True, "draft": state["draft"]}
-
-
-def confirmed(draft: str, run: RunContext) -> str:
-    """The draft without numbers that no query returned. Checked by the reviewer after that, so it
-    notices if something the user asked for is gone."""
-    if not draft or not run.work.successes or not ungrounded_numbers(draft, run.work.successes, run.given):
-        return draft
-    return without_ungrounded(draft, run.work.successes, run.given) or draft
-
-
-def _rejected(state: State, run: RunContext, feedback: str) -> State:
-    if state.get("revised") or state.get("took_over"):
-        return {"verdict": "rejected", "feedback": feedback, "done": True}
-    text = RETRY_TEXTS["retry_reviewer"].format(feedback=feedback[:500])
-    run.work.queries_left = settings.REVISION_QUERIES
-    return {
-        "verdict": "rejected", "feedback": feedback, "revised": True, "done": False,
-        "steps_left": settings.REVISION_STEPS, "told_no_queries": False, "refusal": "", "explanation": "", "draft": "",
-        "messages": [*state["messages"], HumanMessage(text)],
-        "context": state["context"] + estimate_tokens(text),
-    }
-
-
-async def takeover(state: State, runtime: Run, config: RunnableConfig) -> State:
-    """The validator finishes the task itself, starting from the hand-off."""
-    run = runtime.context
-    messages = state.get("takeover_messages")
-    left = state.get("takeover_steps_left", settings.VALIDATOR_STEPS)
-    if not messages:
-        run.work.queries_left = settings.VALIDATOR_QUERIES
-        problem = state.get("problem", "")
-        if state.get("feedback"):
-            problem += REVIEWER_HAD_SAID.format(feedback=state["feedback"][:300])
-        messages = [
-            SystemMessage(prompts.system_prompt(prompts.TAKEOVER, run.work, run.today)),
-            HumanMessage(prompts.handoff(run.question, run.work, state.get("draft", ""), problem)),
-        ]
-    run.on_stage(stage_of(run.work))
-    # The last step must produce the answer, without spending tokens on reasoning.
-    last = left <= 1
-    names = ("submit_answer", "cannot_answer") if last else TAKEOVER_TOOLS
-    message = await invoke(run, "validator", prompts.TAKEOVER, messages, run.pick(names),
-                           settings.MAX_OUTPUT_TOKENS, config,
-                           must_call_tool=True, thinking=settings.ENABLE_THINKING and not last)
-    update: State = {"took_over": True, "draft": "", "refusal": "", "takeover_messages": messages}
-    if message is None:
-        return update | {"done": True}
-    if not message.tool_calls and not message.invalid_tool_calls:
-        if message.text.strip() and run.work.successes and run.calls[-1].finish_reason == "stop":
-            return update | {"draft": message.text.strip(), "done": True}
-        # Nothing usable (e.g. cut off while reasoning): spend the last step on the bare answer.
-        return update | {"takeover_steps_left": 1, "done": last}
-    return update | {"takeover_messages": [*messages, message], "takeover_steps_left": left - 1,
-                     "done": False}
-
-
-async def takeover_tools(state: State, runtime: Run) -> State:
-    run = runtime.context
-    messages = state["takeover_messages"]
-    message = messages[-1]
-    results = await run_tools(run, "validator", message, TAKEOVER_TOOLS)
-    update: State = {"takeover_messages": [*messages, *results]}
-    answer = _accepted_call(message, results, "submit_answer")
-    refusal = _accepted_call(message, results, "cannot_answer")
-    if answer:
-        return update | {"draft": answer["answer"].strip(), "done": True}
-    if refusal:
-        return update | {"refusal": refusal["reason"], "explanation": refusal["explanation"], "done": True}
-    size = sum(estimate_tokens(m.text + json.dumps(m.additional_kwargs)) for m in messages + results)
-    if state["takeover_steps_left"] <= 0:
-        update["done"] = True
-    elif size > settings.CONTEXT_TOKENS - settings.MAX_OUTPUT_TOKENS:
-        update["takeover_steps_left"] = 1  # only room for the answer
-    return update
+        return {"nudged": [*nudged, kind], "problem": "nudge", "writing": [*state["writing"], HumanMessage(text)]}
+    # Numbers: finalize leaves out what isn't confirmed. Empty: the results so far are shown.
+    return {"problem": "", "done": True} if kind == "numbers" else {"problem": "it wrote no answer"}
 
 
 # --- result -------------------------------------------------------------------------------------
@@ -397,8 +373,6 @@ async def takeover_tools(state: State, runtime: Run) -> State:
 
 def finalize(state: State, runtime: Run) -> State:
     work, given = runtime.context.work, runtime.context.given
-    if state.get("verdict") == "rejected":  # twice, or the validator's own answer
-        return {"status": "failed", "answer": FAILED}
     refusal = state.get("refusal") or _written_refusal(state.get("draft", ""))
     if refusal == "other_customer_data" and work.identity.role != CUSTOMER_ROLE:
         refusal = "not_in_database"  # staff may see every customer, so this reason can't be right
@@ -410,14 +384,38 @@ def finalize(state: State, runtime: Run) -> State:
         return {"status": "unanswerable" if refusal == "not_in_database" else "refused", "answer": answer}
 
     draft = state.get("draft", "")
+    if work.nothing_holds and (not draft or not work.successes):
+        # It asked for a table, none holds it, and it stopped or wrote text without a query. What it
+        # ran after that (sample rows, say) is no answer to the question.
+        return {"status": "unanswerable", "answer": REFUSALS["not_in_database"]}
+    if not draft and work.successes:
+        # Stopped before an answer was written: what was found, and what is missing.
+        return {"status": "answered", "answer": found_so_far(work)}
     if not draft or not work.successes:
         return {"status": "failed", "answer": FAILED}
     if ungrounded_numbers(draft, work.successes, given):
-        # Never pass on a number no query returned: show the result itself instead.
+        # Never pass on a number no query returned: leave out what has one, or show the results.
+        kept = without_ungrounded(draft, work.successes, given)
+        if kept:
+            return {"status": "answered", "answer": kept.replace("**", "")}
         wanted = work.successes[-work.several:]
         draft = "Here is what the database returned:\n" + "\n\n".join(
             f"{a.purpose}\n{render(a.result)}" if len(wanted) > 1 else render(a.result) for a in wanted)
     return {"status": "answered", "answer": draft.replace("**", "")}  # the page shows plain text
+
+
+def found_so_far(work: Workspace) -> str:
+    wanted = latest_results(work)[-work.several:]
+    parts = [f"{a.purpose}\n{render(a.result)}" if len(wanted) > 1 else render(a.result) for a in wanted]
+    text = STOPPED + "\n" + "\n\n".join(parts)
+    left = len(work.lookups) - len(wanted)
+    if left > 0:
+        # By name if the purposes of the queries tell which ones; otherwise only how many.
+        done = {a.purpose.strip().lower() for a in work.successes}
+        missing = [x for x in work.lookups if x.strip().lower() not in done]
+        text += f"\n\n{NOT_FOUND_IN_TIME}\n" + ("\n".join(f"- {x}" for x in missing) if len(missing) == left
+                                                else NOT_FOUND_COUNT.format(left=left, all=len(work.lookups)))
+    return text
 
 
 def _written_refusal(draft: str) -> str | None:
@@ -437,55 +435,46 @@ def _accepted_call(message: AIMessage, results: list[ToolMessage], name: str) ->
 # --- routing ------------------------------------------------------------------------------------
 
 
-def after_agent(state: State, runtime: Run) -> str:
+def start(state: State) -> str:
+    return "write" if state.get("write_now") else "agent"
+
+
+def after_agent(state: State) -> str:
     if state.get("problem"):
-        return "finalize" if runtime.context.used_up else "takeover"
+        return "finalize"
     last = state["messages"][-1]
-    return "tools" if last.tool_calls or last.invalid_tool_calls else "check"
+    return "tools" if last.tool_calls or last.invalid_tool_calls else "finished"
 
 
 def after_tools(state: State) -> str:
-    if state.get("refusal"):
-        return "review"
-    return "takeover" if state.get("problem") else "agent"
+    if state.get("refusal") or state.get("problem"):
+        return "finalize"
+    return "write" if state.get("write_now") else "agent"
+
+
+def after_finished(state: State) -> str:
+    if state.get("problem") == "nudge":
+        return "agent"
+    return "finalize" if state.get("refusal") or state.get("problem") else "write"
+
+
+def after_write(state: State) -> str:
+    return "finalize" if state.get("problem") else "check"
 
 
 def after_check(state: State) -> str:
-    problem = state.get("problem")
-    if problem == "nudge":
-        return "agent"
-    if problem:
-        return "takeover"
-    return "finalize" if state.get("done") else "review"
-
-
-def after_review(state: State) -> str:
-    return "finalize" if state.get("done") else "agent"
-
-
-def after_takeover(state: State) -> str:
-    if state.get("done"):
-        return after_takeover_tools(state)
-    last = state["takeover_messages"][-1]
-    return "takeover_tools" if isinstance(last, AIMessage) else "takeover"
-
-
-def after_takeover_tools(state: State) -> str:
-    if not state.get("done"):
-        return "takeover"
-    return "review" if state.get("draft") or state.get("refusal") else "finalize"
+    return "write" if state.get("problem") == "nudge" else "finalize"
 
 
 def build_graph():
     graph = StateGraph(State, context_schema=RunContext)
-    for node in (agent, tools, check, review, takeover, takeover_tools, finalize):
+    for node in (agent, tools, finished, write, check, finalize):
         graph.add_node(node.__name__, node)
-    graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", after_agent, ["tools", "check", "takeover", "finalize"])
-    graph.add_conditional_edges("tools", after_tools, ["agent", "review", "takeover"])
-    graph.add_conditional_edges("check", after_check, ["agent", "review", "takeover", "finalize"])
-    graph.add_conditional_edges("review", after_review, ["agent", "finalize"])
-    graph.add_conditional_edges("takeover", after_takeover, ["takeover", "takeover_tools", "review", "finalize"])
-    graph.add_conditional_edges("takeover_tools", after_takeover_tools, ["takeover", "review", "finalize"])
+    graph.add_conditional_edges(START, start, ["agent", "write"])
+    graph.add_conditional_edges("agent", after_agent, ["tools", "finished", "finalize"])
+    graph.add_conditional_edges("tools", after_tools, ["agent", "write", "finalize"])
+    graph.add_conditional_edges("finished", after_finished, ["agent", "write", "finalize"])
+    graph.add_conditional_edges("write", after_write, ["check", "finalize"])
+    graph.add_conditional_edges("check", after_check, ["write", "finalize"])
     graph.add_edge("finalize", END)
     return graph.compile()

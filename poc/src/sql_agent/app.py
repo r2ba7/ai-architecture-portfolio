@@ -23,14 +23,13 @@ from monitoring.track import follow
 
 from . import settings
 from .agent import SqlAgent
-from .guard_client import GuardUnavailable
 from .hooks import LoggingHook
 from .llm import LLMUnavailable
 from .schemas import AskIn, AskOut, ColumnOut, HealthOut, NamesOut, Stage, TableOut, TablesOut
 from .tables import tables_for
 
 log = logging.getLogger("sql_agent")
-DEPENDENCY_ERRORS = (GuardUnavailable, LLMUnavailable, psycopg.Error, PoolTimeout)
+DEPENDENCY_ERRORS = (LLMUnavailable, psycopg.Error, PoolTimeout)
 
 
 @asynccontextmanager
@@ -129,8 +128,6 @@ async def _require_healthy(agent: SqlAgent) -> None:
 
 
 def _dependency(e: Exception) -> str:
-    if isinstance(e, GuardUnavailable):
-        return "sql_guard"
     if isinstance(e, LLMUnavailable):
         return "llm_gateway"
     log.error("Database error: %s", type(e).__name__)

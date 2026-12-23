@@ -244,53 +244,6 @@
           ]
         },
         {
-          "uid": "unsafe-queries",
-          "title": "An unsafe query was stopped",
-          "condition": "C",
-          "for": "0s",
-          "noDataState": "OK",
-          "execErrState": "Error",
-          "annotations": {
-            "summary": "The SQL guard stopped a query the model wrote."
-          },
-          "labels": {},
-          "data": [
-            {
-              "refId": "A",
-              "relativeTimeRange": {
-                "from": 600,
-                "to": 0
-              },
-              "datasourceUid": "prometheus",
-              "model": {
-                "refId": "A",
-                "instant": true,
-                "range": false,
-                "expr": "sum(increase(guard_verdicts_total{guard=\"sql\",verdict=\"unsafe\"}[10m]))"
-              }
-            },
-            {
-              "refId": "C",
-              "datasourceUid": "__expr__",
-              "model": {
-                "refId": "C",
-                "type": "threshold",
-                "expression": "A",
-                "conditions": [
-                  {
-                    "evaluator": {
-                      "type": "gt",
-                      "params": [
-                        0.5
-                      ]
-                    }
-                  }
-                ]
-              }
-            }
-          ]
-        },
-        {
           "uid": "failed-sign-ins",
           "title": "Many failed sign-ins",
           "condition": "C",

@@ -30,8 +30,6 @@ SIMULATED_TODAY = os.getenv("SIMULATED_TODAY", "")
 
 # Other services
 GATEWAY_URL = os.getenv("GATEWAY_URL", f"http://127.0.0.1:{os.getenv('GATEWAY_PORT', '8003')}")
-SQL_GUARD_URL = os.getenv("SQL_GUARD_URL", f"http://127.0.0.1:{os.getenv('GUARD_PORT', '8006')}")
-SQL_GUARD_TIMEOUT_S = float(os.getenv("SQL_GUARD_TIMEOUT_S", "15"))
 
 DECISION_GATEWAY_URL = os.getenv(
     "DECISION_GATEWAY_URL", f"http://127.0.0.1:{os.getenv('DECISION_GATEWAY_PORT', '8009')}")
@@ -46,39 +44,45 @@ SCOPE_MIN_PROBABILITY = float(os.getenv("SCOPE_MIN_PROBABILITY", "0.66"))
 MODEL_NAME = os.getenv("SQL_AGENT_MODEL", "gateway")  # the gateway picks the real model
 TEMPERATURE = float(os.getenv("SQL_AGENT_TEMPERATURE", "0.3"))
 TOP_P = float(os.getenv("SQL_AGENT_TOP_P", "0.95"))
-ENABLE_THINKING = os.getenv("SQL_AGENT_THINKING", "true").lower() in {"1", "true", "yes"}
+# Reasoning is off: it costs the most tokens and time on the shared GPU. Only the call that repairs a
+# failed query reasons (REPAIR_THINKING), with REASONING_TOKENS more room for it.
+ENABLE_THINKING = os.getenv("SQL_AGENT_THINKING", "false").lower() in {"1", "true", "yes"}
+REPAIR_THINKING = os.getenv("SQL_AGENT_REPAIR_THINKING", "true").lower() in {"1", "true", "yes"}
+REASONING_TOKENS = int(os.getenv("SQL_AGENT_REASONING_TOKENS", "700"))
 LLM_TIMEOUT_S = float(os.getenv("SQL_AGENT_LLM_TIMEOUT_S", "120"))
-MAX_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_MAX_OUTPUT_TOKENS", "1200"))  # per call, with reasoning
+MAX_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_MAX_OUTPUT_TOKENS", "500"))  # per call, without reasoning
 
 # Planning: how many things a broad question may look up, one query each, and its candidate tables
 MAX_LOOKUPS = int(os.getenv("SQL_AGENT_MAX_LOOKUPS", "5"))
-# Reusing an earlier question (reuse.py): below these probabilities it is one step less alike.
-REUSE_MIN_SAME = float(os.getenv("REUSE_MIN_SAME", "0.5"))
-REUSE_MIN_CLOSE = float(os.getenv("REUSE_MIN_CLOSE", "0.5"))
+# Reusing an earlier question (reuse.py): below this probability it is "different".
+REUSE_MIN_SAME = float(os.getenv("REUSE_MIN_SAME", "0.8"))  # 0.8: no wrong "same" in the 69-pair tune
 MAX_TABLES = int(os.getenv("SQL_AGENT_MAX_TABLES", "6"))
+MAX_NAMES = int(os.getenv("SQL_AGENT_MAX_NAMES", "10"))  # names of the question the model is told about
 
-# Budgets per question. Whichever runs out first hands the work over to the validator.
+# Budgets per question. Whichever runs out first ends it with what was found.
 CONTEXT_TOKENS = int(os.getenv("SQL_AGENT_CONTEXT_TOKENS", "8192"))  # Qwen's context window
 MAX_STEPS = int(os.getenv("SQL_AGENT_MAX_STEPS", "8"))  # agent LLM calls
 MAX_QUERIES = int(os.getenv("SQL_AGENT_MAX_QUERIES", "5"))  # run_query calls
 MAX_TOTAL_TOKENS = int(os.getenv("SQL_AGENT_MAX_TOTAL_TOKENS", "45000"))  # agent input + output
-REVISION_STEPS = int(os.getenv("SQL_AGENT_REVISION_STEPS", "4"))  # extra, after validator feedback
-REVISION_QUERIES = int(os.getenv("SQL_AGENT_REVISION_QUERIES", "2"))
-VALIDATOR_STEPS = int(os.getenv("SQL_AGENT_VALIDATOR_STEPS", "5"))  # LLM calls when it takes over
-VALIDATOR_QUERIES = int(os.getenv("SQL_AGENT_VALIDATOR_QUERIES", "3"))
-DEADLINE_S = float(os.getenv("SQL_AGENT_DEADLINE_S", "240"))
-# All LLM calls of a question together: plan, agent, checks, corrections and the validator. The GPU is
-# shared, so one difficult question must not keep it busy while others wait.
-MAX_LLM_CALLS = int(os.getenv("SQL_AGENT_MAX_LLM_CALLS", "16"))
+MAX_REPAIRS = int(os.getenv("SQL_AGENT_MAX_REPAIRS", "2"))  # LLM calls that repair a failed query
+# Hard stops per question: time and all its LLM calls together (customer check, reuse judge, plan,
+# agent, checks, corrections, validator). The GPU is shared, so one difficult question must not keep
+# it busy while others wait. A question is broad if the plan gives several lookups. When a stop is
+# reached, the user gets what was found so far and what is missing.
+SIMPLE_DEADLINE_S = float(os.getenv("SQL_AGENT_SIMPLE_DEADLINE_S", "20"))
+SIMPLE_MAX_LLM_CALLS = int(os.getenv("SQL_AGENT_SIMPLE_MAX_LLM_CALLS", "6"))
+BROAD_DEADLINE_S = float(os.getenv("SQL_AGENT_BROAD_DEADLINE_S", "40"))
+BROAD_MAX_LLM_CALLS = int(os.getenv("SQL_AGENT_BROAD_MAX_LLM_CALLS", "8"))
 # Questions answered at the same time. One: Qwen's context window is shared by its slots.
 MAX_CONCURRENT = int(os.getenv("SQL_AGENT_MAX_CONCURRENT", "1"))
 
 # Several queries in one reply, from the plan or from a similar question: they set the budget.
 EXTRA_QUERIES = int(os.getenv("SQL_AGENT_EXTRA_QUERIES", "2"))  # to fix or add some
-SEVERAL_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_SEVERAL_OUTPUT_TOKENS", "2000"))
+SEVERAL_OUTPUT_TOKENS = int(os.getenv("SQL_AGENT_SEVERAL_OUTPUT_TOKENS", "1000"))
 
-# Result sizes
-MAX_ROWS = int(os.getenv("SQL_AGENT_MAX_ROWS", "100"))  # rows fetched and returned
+# Result sizes. A query returns at most MAX_ROWS rows; when there are more, a COUNT query (no LLM)
+# gives the real number. If the question asks for no list, that many rows means a wrong query.
+MAX_ROWS = int(os.getenv("SQL_AGENT_MAX_ROWS", "100"))
 MAX_LLM_ROWS = int(os.getenv("SQL_AGENT_MAX_LLM_ROWS", "20"))  # up to this many, the model sees all
 # Of a longer result it only sees the first ones and the number of rows. Writing out a long list
 # uses up its output tokens, and then there is no answer at all.

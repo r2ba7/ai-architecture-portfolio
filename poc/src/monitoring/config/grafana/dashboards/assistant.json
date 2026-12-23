@@ -1658,15 +1658,6 @@
             "type": "prometheus",
             "uid": "prometheus"
           }
-        },
-        {
-          "refId": "B",
-          "expr": "sum(increase(guard_verdicts_total{guard=\"sql\",verdict=\"unsafe\"}[1h]))",
-          "legendFormat": "Queries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
         }
       ],
       "gridPos": {

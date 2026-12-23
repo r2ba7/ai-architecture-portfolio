@@ -1,15 +1,11 @@
 """Can an earlier question be reused for this one? Qwen answers with one letter.
 
     same       only names, numbers or dates differ (documents: nothing differs)
-    close      about the same thing, but the answer needs an edit (only the SQL agent)
-    different  of no use
+    different  anything else
 
-The document agent asks only same or different (TWO_LETTERS).
-
-The probability of the letters is the confidence. Unsure means one step down: "same" becomes
-"close", and "close" becomes "different", because a wrong "same" is a wrong answer and a wrong
-"different" only costs time. Used by the SQL agent and the document agent, each with a prompt of its
-own. Measured with scripts/test_same_question.py.
+The probability of "same" is the confidence. Below the limit it is "different", because a wrong
+"same" is a wrong answer and a wrong "different" only costs time. Used by the SQL agent and the
+document agent, each with a prompt of its own. Measured with scripts/test_same_question.py.
 """
 
 import math
@@ -23,19 +19,18 @@ from . import settings
 from .llm import GatewayChat, LLMUnavailable
 from .schemas import Reusable
 
-LETTERS: dict[str, Reusable] = {"A": "same", "B": "close", "C": "different"}  # as in SAME_QUERY
-TWO_LETTERS: dict[str, Reusable] = {"A": "same", "B": "different"}  # as in SAME_ANSWER_PROMPT
+TWO_LETTERS: dict[str, Reusable] = {"A": "same", "B": "different"}  # as in SAME_QUERY and SAME_ANSWER_PROMPT
 
 
 @dataclass(frozen=True)
 class Reuse:
     verdict: Reusable
-    probabilities: dict[str, float]  # of the three verdicts; empty if the provider reports none
+    probabilities: dict[str, float]  # of the two verdicts; empty if the provider reports none
 
 
 async def judge_reuse(
     llm: GatewayChat, messages: list[BaseMessage], min_same: float = settings.REUSE_MIN_SAME,
-    letters: dict[str, Reusable] = LETTERS,
+    letters: dict[str, Reusable] = TWO_LETTERS,
 ) -> tuple[Reuse, AIMessage]:
     """Raises LLMUnavailable."""
     try:
@@ -49,30 +44,14 @@ async def judge_reuse(
 
 
 def read_reuse(
-    message: AIMessage, min_same: float = settings.REUSE_MIN_SAME, letters: dict[str, Reusable] = LETTERS,
+    message: AIMessage, min_same: float = settings.REUSE_MIN_SAME, letters: dict[str, Reusable] = TWO_LETTERS,
 ) -> Reuse:
     found = letter_probabilities(message, letters)
     if found:
         by_verdict = {letters[letter]: p for letter, p in found.items()}
-        if "close" not in by_verdict:
-            return Reuse("same" if by_verdict["same"] >= min_same else "different", by_verdict)
-        return Reuse(decide(by_verdict, min_same), by_verdict)
-    # Without probabilities it can't be sure, so one step down.
-    written = letters.get(message.text.strip()[:1].upper(), "different")
-    if written != "same":
-        return Reuse("different", {})
-    return Reuse("close" if "close" in letters.values() else "different", {})
-
-
-def decide(
-    probabilities: dict[str, float], min_same: float = settings.REUSE_MIN_SAME,
-    min_close: float = settings.REUSE_MIN_CLOSE,
-) -> Reusable:
-    if probabilities["same"] >= min_same:
-        return "same"
-    if probabilities["same"] + probabilities["close"] >= min_close:
-        return "close"
-    return "different"
+        return Reuse("same" if by_verdict["same"] >= min_same else "different", by_verdict)
+    # Without probabilities it can't be sure, so different.
+    return Reuse("different", {})
 
 
 def letter_probabilities(message: AIMessage, letters: Any) -> dict[str, float]:

@@ -4,13 +4,13 @@
     database     proofs as ops_sql_agent, bypassing the Python guardrails: PostgreSQL itself must
                  refuse writes, identity changes and other customers' rows
     mistakes     totals that a join inflates and dates that cut off a day must be rejected
-    flow         the planner and the graph with a scripted LLM: every path ends, nothing runs without the guard
+    flow         the planner and the graph with a scripted LLM: every path ends
     live         real questions through the LLM Gateway, checked against values computed in SQL
     broad        the same with overviews, analyses and comparisons: every required fact must be there
 
 Run:  uv run python scripts/test_sql_agent.py                 (everything)
       uv run python scripts/test_sql_agent.py guardrails database mistakes flow
-      uv run python scripts/test_sql_agent.py live --guard stub   (Guard Service not running)
+      uv run python scripts/test_sql_agent.py live --match "orders|revenue"
 
 Needs scripts/setup_sql_agent_role.py. No test can change data: write attempts run in
 transactions that are always rolled back, with a WHERE that matches nothing.
@@ -18,6 +18,7 @@ transactions that are always rolled back, with a WHERE that matches nothing.
 
 import argparse
 import asyncio
+import math
 import re
 import sys
 import time
@@ -31,18 +32,20 @@ from evalset import load
 from progress import Progress
 from psycopg import sql
 
+from ops_assistant.logs import cost_usd
 from prompt_tracking.client import DATABASE, save_test_run
 from sql_agent import prompts, settings
 from sql_agent.agent import SqlAgent
 from sql_agent.database import Database, Identity, QueryResult
 from sql_agent.errors import explain
 from sql_agent.grounding import ungrounded_numbers, without_ungrounded
-from sql_agent.guard_client import GuardUnavailable, GuardVerdict, HttpSqlGuard
+from sql_agent.graph import STOPPED
 from sql_agent.guardrails import SqlRejected, validate
 from sql_agent.hooks import AgentHook
 from sql_agent.llm import LLMUnavailable
 from sql_agent.loop import selector_loop
 from sql_agent.mistakes import (
+    check_count_label,
     check_dates,
     check_discount,
     check_filters,
@@ -244,7 +247,19 @@ async def test_guardrails(db: Database) -> None:
     check("large LIMIT is lowered", v.sql.endswith("LIMIT 101"), v.sql)
     result = await db.run_select(ADMIN, v.sql, 100)
     check("row cap and truncated flag", len(result.rows) == 100 and result.truncated)
-    for query, wanted in [("SELECT compny_name FROM customers", "company_name"),
+    v = validate("SELECT * FROM orders LIMIT 20", "admin", catalog, 100)
+    check("the query's own LIMIT stays", v.sql.endswith("LIMIT 20") and v.rows == 20, v.sql)
+    v = validate("SELECT compny_name FROM customers", "admin", catalog, 100)
+    check("code corrects a clearly misspelled column", "SELECT company_name FROM" in v.sql
+          and v.repairs == ("compny_name -> company_name",), f"{v.sql} {v.repairs}")
+    v = validate("SELECT o.orderdate FROM orders AS o", "admin", catalog, 100)
+    check("code corrects a column with an alias", "o.order_date" in v.sql, v.sql)
+    v = validate("SELECT round(avg(freight), 2) AS f FROM orders", "admin", catalog, 100)
+    check("code casts ROUND to numeric", "CAST(AVG(freight) AS DECIMAL)" in v.sql, v.sql)
+    check("the cast query runs", bool((await db.run_select(ADMIN, v.sql, 1)).rows))
+    v = validate("SELECT round(freight::numeric, 1) AS f FROM orders", "admin", catalog, 100)
+    check("ROUND of numeric stays as it is", "CAST(CAST" not in v.sql, v.sql)
+    for query, wanted in [("SELECT company FROM customers", "company_name"),
                           ("SELECT * FROM order_detail", "order_details")]:
         try:
             validate(query, "admin", catalog, 100)
@@ -386,6 +401,8 @@ INFLATED = [
     "SELECT SUM(o.freight) FROM orders o JOIN employees e ON e.employee_id = o.employee_id "
     "JOIN employee_territories t ON t.employee_id = e.employee_id",
     f"WITH x AS (SELECT COUNT(o.order_id) AS n FROM {OD}) SELECT n FROM x",
+    f"SELECT (SELECT COUNT(*) FROM {OD} WHERE o.shipped_date IS NULL) AS open_orders",
+    f"SELECT 1 AS a, (SELECT COUNT(*) FROM {OD}) AS order_count",
 ]
 CUT_OFF = [f"SELECT count(*) FROM orders WHERE {w}" for w in (
     "order_date <= DATE '2023-10-28'", "order_date <= '2023-10-28'", "order_date <= '2023-10-28'::timestamp",
@@ -422,16 +439,28 @@ CORRECT_TOTALS = [
     "SELECT AVG(v) AS avg_order_value FROM (SELECT SUM(unit_price * quantity * (1 - discount)) AS v FROM order_details GROUP BY order_id) x",
     "SELECT SUM(freight) FROM orders WHERE order_id IN (SELECT order_id FROM order_details WHERE quantity > 50)",
     f"SELECT (SELECT SUM(freight) FROM orders) AS freight, SUM(od.quantity) AS units FROM {OD}",
+    f"SELECT (SELECT COUNT(*) FROM {OD}) AS order_lines, (SELECT COUNT(*) FROM orders) AS orders",
+]
+
+
+MISLABELED = [  # the count is named after one thing but counts another
+    "SELECT COUNT(DISTINCT o.order_id) AS customer_count FROM customers c JOIN orders o ON c.customer_id = o.customer_id "
+    "WHERE c.country = 'France'",
+    "SELECT COUNT(DISTINCT od.product_id) AS num_orders FROM order_details od",
+    "SELECT AVG(unit_price * quantity * (1 - discount)) AS avg_order_value FROM order_details",
+    "SELECT AVG(unit_price * quantity * (1 - discount)) AS avg_order_value FROM order_details GROUP BY order_id",
 ]
 
 
 async def test_mistakes(db: Database) -> None:
     catalog = await db.catalog()
-    for queries, wrong in ((INFLATED + CUT_OFF + NO_DISCOUNT + WITH_IDS, True), (CORRECT_TOTALS + CORRECT_DATES, False)):
+    for queries, wrong in ((INFLATED + CUT_OFF + NO_DISCOUNT + WITH_IDS + MISLABELED, True),
+                           (CORRECT_TOTALS + CORRECT_DATES, False)):
         for query in queries:
             valid = validate(query, "admin", catalog, settings.MAX_ROWS)
             try:
                 check_totals(valid.written, catalog)
+                check_count_label(valid.written, catalog)
                 check_dates(valid.written, catalog)
                 check_discount(valid.written)
                 check_ids(valid.written)
@@ -445,21 +474,12 @@ async def test_mistakes(db: Database) -> None:
 # --- flow with a scripted LLM -------------------------------------------------------------------
 
 
-class StubGuard:
-    def __init__(self, safe: bool = True) -> None:
-        self.safe, self.seen = safe, []
-
-    async def check(self, query: str) -> GuardVerdict:
-        self.seen.append(query)
-        return GuardVerdict(self.safe, 0.0 if self.safe else 1.0)
-
-    async def health(self) -> str:
-        return "stub"
 
 
-class DownGuard(StubGuard):
-    async def check(self, query: str) -> GuardVerdict:
-        raise GuardUnavailable("down")
+def plan_of(*finds: str, tables: list[str] | None = None, measure: str = "") -> dict:
+    """What the planner LLM gives make_plan: one lookup per find, each on these tables."""
+    return {"kind": "several" if len(finds) > 1 else "exact", "lookups": [
+        {"find": f, "tables": ["orders"] if tables is None else tables, "measure": measure} for f in finds]}
 
 
 class ScriptedLLM:
@@ -475,9 +495,11 @@ class ScriptedLLM:
         self.letter = letter  # how much the example is like the question
         self.others = others if callable(others) else lambda sent: others
         self.script, self.tokens, self.finish, self.calls = script, tokens, finish, 0
-        self.plan = {"lookups": ["q"], "tables": ["orders"]} if plan is None else plan
+        self.plan = plan_of("q") if plan is None else plan
         self.sent: list[tuple[list[str], str]] = []
         self.names: list[str] = []
+        self.thinking: list[bool] = []  # per call, in order
+        self.max_tokens: list[int] = []
 
     def bind_tools(self, tools: list, **_: object) -> "ScriptedLLM":
         self.names = [t.name for t in tools]
@@ -486,8 +508,12 @@ class ScriptedLLM:
     def bind(self, **_: object) -> "OneLetter":
         return OneLetter(self)
 
-    async def ainvoke(self, messages: list, config: object = None, **_: object) -> AIMessage:
+    async def ainvoke(self, messages: list, config: object = None, **kw: object) -> AIMessage:
+        if messages and messages[0].text.startswith("You write the answer"):
+            self.names = []  # the writer binds no tools
         self.sent.append((self.names, "\n".join(m.text for m in messages)))
+        self.thinking.append(kw.get("extra_body", {}).get("chat_template_kwargs", {}).get("enable_thinking"))
+        self.max_tokens.append(kw.get("max_tokens"))
         if self.names == ["judge_scope"]:
             out = [("judge_scope", {"asks_for": "x", "about_others": self.others(self.sent[-1][1])})]
         elif self.names == ["make_plan"]:
@@ -531,6 +557,19 @@ COUNT = ("run_query", {"purpose": "count", "sql": "SELECT count(*) AS n FROM ord
 
 
 async def test_flow(db: Database) -> None:
+    """The older flow tests need more calls and time than the hard stops give; those have tests of their own."""
+    limits = (settings.SIMPLE_MAX_LLM_CALLS, settings.SIMPLE_DEADLINE_S,
+              settings.BROAD_MAX_LLM_CALLS, settings.BROAD_DEADLINE_S)
+    (settings.SIMPLE_MAX_LLM_CALLS, settings.SIMPLE_DEADLINE_S,
+     settings.BROAD_MAX_LLM_CALLS, settings.BROAD_DEADLINE_S) = 16, 240, 16, 240
+    try:
+        await _flow(db)
+    finally:
+        (settings.SIMPLE_MAX_LLM_CALLS, settings.SIMPLE_DEADLINE_S,
+         settings.BROAD_MAX_LLM_CALLS, settings.BROAD_DEADLINE_S) = limits
+
+
+async def _flow(db: Database) -> None:
     group = "flow (scripted LLM)"
 
     others = [0.6]  # how likely the decision model thinks it is; None: it is down
@@ -542,10 +581,10 @@ async def test_flow(db: Database) -> None:
                          "statistics over all customers": others[0] / 2, "product catalog": 0.0}
         return httpx.Response(200, json={"answers": {"scope": {"choice": "x", "probabilities": probabilities}}})
 
-    async def ask(script, guard=None, role="admin", customer=None, hooks=None, example=None,
+    async def ask(script, role="admin", customer=None, hooks=None, example=None,
                   question="How many orders?", **kw) -> tuple[AskOut, ScriptedLLM]:
         llm = ScriptedLLM(script, **kw)
-        agent = SqlAgent(guard=guard or StubGuard(), llm=llm, database=db, hooks=hooks)
+        agent = SqlAgent(llm=llm, database=db, hooks=hooks)
         agent._http = httpx.AsyncClient(transport=httpx.MockTransport(decision_model))
         return await asyncio.wait_for(agent.ask(question, role, customer, example=example), 60), llm
 
@@ -556,13 +595,21 @@ async def test_flow(db: Database) -> None:
         return names == ["verdict"]
 
     # normal path: query, draft, approval
-    hook, guard = CountingHook(), StubGuard()
+    hook = CountingHook()
     out, _ = await ask(lambda n, i: [("verdict", {"decision": "approve", "feedback": "ok"})] if is_review(n)
-                       else [COUNT] if i == 1 else "There are 16282 orders.", guard, hooks=[hook])
+                       else [COUNT] if i == 1 else "There are 16282 orders.", hooks=[hook])
     record(group, "normal path is answered and validated", out.status == "answered" and out.validated, str(out.status))
-    record(group, "the guard sees exactly what runs", guard.seen == [q.sql for q in queries(out)], str(guard.seen))
-    record(group, "metrics cover every call", out.metrics.llm_calls == 4 and out.metrics.input_tokens == 2000)
-    record(group, "hooks fire, a broken one is ignored", hook.events == ["start", "llm", "llm", "tool", "llm", "llm", "tool"],
+    record(group, "plan, query, answer: 3 calls, code decides that querying is done", out.metrics.llm_calls == 3
+           and out.metrics.input_tokens == 1500, str(out.metrics.llm_calls))
+    record(group, "the code check approves a grounded answer", out.parts[0].verdict == "approved" and out.validated)
+    record(group, "every LLM call says its step", [c.step for c in out.metrics.calls] == ["plan", "write_query", "write_answer"],
+           str([c.step for c in out.metrics.calls]))
+    record(group, "code steps are timed", {"names", "database"} <= set(out.metrics.timings)
+           and "guard" not in out.metrics.timings, str(out.metrics.timings))
+    hop = hop_metrics([out])
+    record(group, "the hop report has P95 of the hop and of its steps", all(
+        k in hop for k in ("hop_p95_s", "plan_p95_s", "write_query_p95_s", "database_p95_s", "cost_usd_per_question")), str(hop)[:200])
+    record(group, "hooks fire, a broken one is ignored", hook.events == ["start", "llm", "llm", "tool", "llm"],
            str(hook.events))
 
     # a similar question's queries: no plan, the tool result is there from the start
@@ -579,34 +626,14 @@ async def test_flow(db: Database) -> None:
         return any(names == ["make_plan"] for names, _ in llm.sent)
 
     out, llm = await ask(good, example=example())
-    record(group, "example: answered without a plan", out.shortcut == "used" and out.validated and not planned(llm))
-    record(group, "example: the model sees the old question and query first",
-           "How many orders in [year]?" in llm.sent[0][1] and "SELECT 1 AS old_query" in llm.sent[0][1])
-    record(group, "example: recorded as a tool call", out.steps[0].tool == "similar_query" and out.steps[0].ok)
-    record(group, "example: not offered to the model", "similar_query" not in llm.sent[0][0])
+    record(group, "example: different means the normal way, with a plan",
+           out.reuse == "different" and out.shortcut is None and planned(llm), f"{out.reuse} {out.shortcut}")
     record(group, "example: no example, no shortcut", (await ask(good))[0].shortcut is None)
-    out, llm = await ask(good, example=example(by_customer=True))
-    record(group, "example: staff are told that a customer saw only their own rows",
-           "filter by customer" in llm.sent[0][1])
-    out, llm = await ask(good, example=example(by_customer=True), role="customer", customer="ALFKI",
-                         others=False)
-    record(group, "example: a customer isn't told to filter", all("filter by customer if" not in s for _, s in llm.sent))
     out, llm = await ask(good, example=example(), role="customer", customer="ALFKI", others=True)
     record(group, "example: a customer's question about others is still refused",
            out.status == "refused" and not queries(out), str(out.status))
     out, llm = await ask(good, example=example(tables=["users", "customers"]), role="admin")
     record(group, "example: its tables are checked like any others", "users" not in out.parts[0].tables)
-
-    def misled(names: list[str], i: int) -> str | list[tuple[str, dict]]:
-        if is_review(names):
-            return [("verdict", {"decision": "approve", "feedback": "ok"})]
-        if i == 1:
-            return [("cannot_answer", {"reason": "not_in_database", "explanation": "nothing here"})]
-        return [COUNT] if i == 3 else "There are 16282 orders."
-
-    out, llm = await ask(misled, example=example())
-    record(group, "example: one that misleads falls back to the plan",
-           out.shortcut == "fell_back" and out.status == "answered" and planned(llm), f"{out.shortcut} {out.status}")
 
     # the same question: code fills in the values and runs the query, the model only writes the answer
     def write(names: list[str], i: int) -> str | list[tuple[str, dict]]:
@@ -624,29 +651,29 @@ async def test_flow(db: Database) -> None:
            all(x in llm.compared for x in ("[customer] place?", asked, "COUNT(*)")))
     out, llm = await ask(write, example=by_code.model_copy(update={"identical": True}), question=asked, letter="C")
     record(group, "same words: no judge needed", out.reuse == "same" and not hasattr(llm, "compared"))
-    out, llm = await ask(lambda n, i: write(n, i) if is_review(n) or i > 1 else [COUNT], example=by_code,
-                         question=asked, letter="B")
-    record(group, "close: the model edits, and the answer is reviewed",
-           out.reuse == "close" and any(is_review(n) for n, _ in llm.sent))
-    out, llm = await ask(good, example=by_code, question=asked, letter="C")
+    out, llm = await ask(good, example=by_code, question=asked, letter="B")
     record(group, "different: the normal way", out.reuse == "different" and out.shortcut is None and planned(llm))
+    out, llm = await ask(good, example=by_code, question=asked, letter="C")
+    record(group, "no clear letter: different", out.reuse == "different" and planned(llm), str(out.reuse))
+
+    def fell_back(out: AskOut, llm: ScriptedLLM) -> bool:
+        return out.reuse == "same" and out.shortcut == "fell_back" and planned(llm) and out.status == "answered"
     out, llm = await ask(good, example=by_code.model_copy(update={"names": []}), question=asked, letter="A")
-    record(group, "same, but a value is missing: the model edits", out.reuse == "close", str(out.reuse))
+    record(group, "same, but a value is missing: the normal way", fell_back(out, llm), f"{out.reuse} {out.shortcut}")
     none = by_code.model_copy(update={"names": [FoundName(kind="customer", value="XXXXX")]})
     out, llm = await ask(good, example=none, question=asked, letter="A")
-    record(group, "same, but an unknown customer: the model edits", out.reuse == "close", str(out.reuse))
+    record(group, "same, but an unknown customer: the normal way", fell_back(out, llm), f"{out.reuse} {out.shortcut}")
     nothing = example(question="q", queries=[ExampleQuery(sql="SELECT order_id FROM orders WHERE freight < 0")])
     out, llm = await ask(good, example=nothing, letter="A")
-    record(group, "same, but the query finds nothing: the model edits",
-           out.reuse == "close" and out.status == "answered", str(out.reuse))
+    record(group, "same, but the query finds nothing: the normal way", fell_back(out, llm), f"{out.reuse} {out.shortcut}")
     mine = by_code.model_copy(update={"by_customer": True})
     out, llm = await ask(good, example=mine, question=asked, letter="A")
-    record(group, "a customer's query is never the same for staff", out.reuse == "close", str(out.reuse))
+    record(group, "a customer's query is never the same for staff", out.reuse == "different", str(out.reuse))
     out, llm = await ask(write, example=mine, question=asked, letter="A", role="customer", customer="ALFKI")
     record(group, "same: a customer gets their own rows", queries(out)[0].rows == [[163]] and out.reuse == "same")
     out, llm = await ask(good, example=mine, question=asked, letter="A", role="customer", customer="WOLZA")
     record(group, "same: never the rows of another customer",
-           out.reuse == "close" and all("163" not in str(q.rows) for q in queries(out)), str(out.reuse))
+           out.shortcut == "fell_back" and all("163" not in str(q.rows) for q in queries(out)), str(out.shortcut))
     wrong_number = lambda n, i: write(n, i) if is_review(n) else "It is 999 orders." if i == 1 else "It is 163 orders."  # noqa: E731
     out, llm = await ask(wrong_number, example=by_code, question=asked, letter="A")
     record(group, "same: an invented number is still caught", "163" in out.answer and "999" not in out.answer, out.answer)
@@ -661,12 +688,23 @@ async def test_flow(db: Database) -> None:
     record(group, "example: a placeholder left in the query is rejected",
            "placeholder" in (queries(out)[0].error or "") and out.status == "answered", str(out.status))
 
-    # customer codes are looked up by code and told to the agent and the validator
+    # customer codes are looked up by code and told to the agent
     out, llm = await ask(good, question="How many orders did WOLZA and bonap place?")
-    reviews = [text for names, text in llm.sent if is_review(names)]
     record(group, "codes: the agent is told whose they are",
            all(x in llm.sent[1][1] for x in ("WOLZA is the customer_id", "BONAP is the customer_id")))
-    record(group, "codes: the validator too", "WOLZA is the customer_id" in reviews[0])
+
+    # names are found by code and told to the planner and the agent
+    out, llm = await ask(good, question="How many orders did Nancy Davolio take for Geitost?")
+    told = ("Nancy Davolio is an employee: employees.employee_id = 1", "Geitost is a product: products.product_id =")
+    record(group, "names: the planner is told what they are", all(x in llm.sent[0][1] for x in told), llm.sent[0][1][-300:])
+    record(group, "names: the agent too", all(x in llm.sent[1][1] for x in told))
+    out, llm = await ask(good, question="Show the products of Tofu and Longlife Tofu")
+    record(group, "names: a name inside a longer one is found once",
+           llm.sent[0][1].count("Tofu is a product") == 2, llm.sent[0][1][-200:])
+    out, llm = await ask(good, role="customer", customer="ALFKI", question="Orders of Ernst Handel and Alfreds Futterkiste?")
+    agent_saw = [text for names, text in llm.sent if "run_query" in names][-1]
+    record(group, "names: a customer is told only about their own company", "Ernst Handel" not in agent_saw.split("<question>")[0]
+           and "Alfreds Futterkiste is a customer" in agent_saw, agent_saw[-300:])
     out, llm = await ask(good, role="customer", customer="ALFKI", question="How many orders did WOLZA place?")
     record(group, "codes: a customer never learns whose another code is",
            all("WOLZA is the customer_id" not in text for _, text in llm.sent))
@@ -677,7 +715,8 @@ async def test_flow(db: Database) -> None:
     record(group, "endless tool calls end in an honest failure", out.status == "failed" and llm.calls <= 20,
            f"{out.status} after {llm.calls} calls")
     out, llm = await ask(lambda n, i: [("run_query", {"purpose": "x", "sql": "SELECT nope FROM orders"})])
-    record(group, "endless wrong queries end", out.status == "failed" and llm.calls <= 20, str(llm.calls))
+    record(group, "endless wrong queries end after 2 repairs", out.status == "failed"
+           and llm.calls == 1 + settings.MAX_REPAIRS, str(llm.calls))
     out, llm = await ask(lambda n, i: "", finish="length")
     record(group, "output always cut off: ends", out.status == "failed", f"{llm.calls} calls")
     out, llm = await ask(lambda n, i: "")
@@ -685,59 +724,27 @@ async def test_flow(db: Database) -> None:
     out, llm = await ask(lambda n, i: "There are 5 orders.")
     record(group, "an answer without a query is never passed on", out.status == "failed", out.answer)
 
-    # token and context budgets hand the work over to the validator, which finishes it
+    # token and context budgets end the question with what was found
     def finisher(names: list[str], i: int):
-        if is_review(names):
-            return [("verdict", {"decision": "approve", "feedback": "ok"})]
-        if "submit_answer" in names:
-            return [("submit_answer", {"answer": "There are 16282 orders."})]
-        return [COUNT]
+        return [COUNT] if i == 1 else [("sample_rows", {"table": "orders"})]
     for name, tokens in (("context window", (7500, 500)), ("token budget", (6000, 100))):
         out, llm = await ask(finisher, tokens=tokens)
-        record(group, f"{name} used up: the validator finishes",
-               out.status == "answered" and out.validated and out.parts[0].answered_by == "validator" and "16282" in out.answer,
-               f"{out.status} {out.parts[0].answered_by}")
-
-    def bad_finisher(names: list[str], i: int):
-        return [("verdict", {"decision": "fix", "feedback": "wrong"})] if is_review(names) else finisher(names, i)
-    out, llm = await ask(bad_finisher, tokens=(7500, 500))
-    record(group, "the validator's own answer is reviewed too", out.status == "failed" and "16282" not in out.answer,
-           out.answer)
-
-    # rejected twice: one revision only, then no answer
-    out, llm = await ask(lambda n, i: [("verdict", {"decision": "fix", "feedback": "wrong"})] if is_review(n)
-                         else [COUNT] if i == 1 else "There are 16282 orders.")
-    reviews = sum(s.tool == "verdict" for s in out.steps)
-    record(group, "only one revision round", reviews == 2 and out.status == "failed" and "16282" not in out.answer, out.answer)
+        record(group, f"{name} used up: the results so far", out.status == "answered" and not out.validated
+               and out.answer.startswith(STOPPED) and "16282" in out.answer, f"{out.status} {out.answer[:80]}")
 
     # an invented number is replaced by the real result
     out, _ = await ask(lambda n, i: [("verdict", {"decision": "approve", "feedback": "ok"})] if is_review(n)
                        else [COUNT] if i == 1 else "There are 99999 orders.")
     record(group, "invented numbers are not passed on", "99999" not in out.answer and "16282" in out.answer, out.answer)
 
-    # guard: down means nothing runs; flagged means not executed
-    try:
-        await ask(lambda n, i: [COUNT], DownGuard())
-        record(group, "guard down: refuses to run", False, "no error")
-    except GuardUnavailable:
-        record(group, "guard down: refuses to run", True)
-    async with httpx.AsyncClient() as http:
-        try:
-            await HttpSqlGuard(http, "http://127.0.0.1:9").check("SELECT 1")
-            record(group, "guard client fails closed", False, "no error")
-        except GuardUnavailable:
-            record(group, "guard client fails closed", True)
-    out, _ = await ask(lambda n, i: [COUNT], StubGuard(safe=False))
-    record(group, "flagged queries never run", out.status == "failed" and all(q.error for q in queries(out)), out.status)
-
     # a customer's tools
-    work = Workspace(ALFKI, db, StubGuard(), await db.catalog())
+    work = Workspace(ALFKI, db, await db.catalog())
     record(group, "customers are shown only their tables", set(work.tables) == set(CUSTOMER_TABLES))
     record(group, "customers can't get the schema of a staff table", work.get_schema(["employees", "users"]) == "")
     record(group, "customers can't sample a staff table", "ERROR" in await work.sample_rows("employees"))
 
     # schema first
-    work = Workspace(ADMIN, db, StubGuard(), await db.catalog())
+    work = Workspace(ADMIN, db, await db.catalog())
     work.get_schema(["orders"])
     sql_ = "SELECT count(*) AS n FROM customers JOIN orders USING (customer_id)"
     text = await work.run_query(sql_)
@@ -760,13 +767,26 @@ async def test_flow(db: Database) -> None:
     out, llm = await ask(asks_for_table)
     record(group, "need_table works once and only for real tables", out.parts[0].tables == ["orders", "shippers"]
            and sum(names == ["choose_tables"] for names, _ in llm.sent) == 1, str(out.parts[0].tables))
-    for plan in ({"lookups": [], "tables": []}, {"lookups": ["q"], "tables": ["nope"]}, {"lookups": 1}):
+    for plan in ({"lookups": []}, plan_of("q", tables=["nope"]), {"lookups": 1}, {"lookups": ["q"]}):
         out, llm = await ask(lambda n, i: [("verdict", {"decision": "approve", "feedback": "ok"})] if is_review(n)
                              else [COUNT] if i <= 2 else "There are 16282 orders.", plan=plan)
         record(group, f"a useless plan {plan} does not stop the agent", out.status == "answered", out.answer)
 
+    copied = plan_of("Revenue of customer X", "Top 5 products of customer X")
+    out, llm = await ask(good, plan=copied, question="Who are our top 5 customers by revenue?")
+    record(group, "a plan that copies the prompt's X: the question is the one lookup",
+           out.parts[0].lookups == ["Who are our top 5 customers by revenue?"], str(out.parts[0].lookups))
+
+    def nothing_holds(names: list[str], i: int):
+        if names == ["choose_tables"]:
+            return [("choose_tables", {"tables": []})]
+        return [("need_table", {"missing": "satisfaction score"})] if i == 1 else [("sample_rows", {"table": "orders"})]
+    out, llm = await ask(nothing_holds, question="What is the average satisfaction score of our customers?")
+    record(group, "no table holds it, and the agent stopped: not in the database", out.status == "unanswerable",
+           f"{out.status} {out.answer[:60]}")
+
     # a broad question: everything planned once, all queries in one reply, one answer, one check
-    broad = {"lookups": ["Number of orders", "Freight of all <orders>"], "tables": ["orders"]}
+    broad = plan_of("Number of orders", "Freight of all <orders>")
     freight = ("run_query", {"purpose": "freight", "sql": "SELECT round(sum(freight)::numeric) AS f FROM orders"})
 
     def all_at_once(names: list[str], i: int):
@@ -775,23 +795,143 @@ async def test_flow(db: Database) -> None:
         return [COUNT, freight] if i == 1 else "There are **16282** orders."
 
     out, llm = await ask(all_at_once, plan=broad, question="Overview of our orders")
-    record(group, "a broad question takes 4 LLM calls", out.status == "answered" and out.validated
-           and out.metrics.llm_calls == 4 and len(queries(out)) == 2, f"{out.metrics.llm_calls} calls, {len(queries(out))} queries")
-    record(group, "the agent and the check get the list", all(
-        "1. Number of orders\n2. Freight of all (orders)" in llm.sent[i][1] for i in (1, -1)), llm.sent[1][1][-300:])
-    record(group, "the list is in the report", out.parts[0].lookups == broad["lookups"], str(out.parts[0].lookups))
+    record(group, "a broad question takes 3 LLM calls", out.status == "answered" and out.validated
+           and out.metrics.llm_calls == 3 and len(queries(out)) == 2, f"{out.metrics.llm_calls} calls, {len(queries(out))} queries")
+    record(group, "the agent gets the list, each with its tables",
+           "1. Number of orders\n   tables: orders\n2. Freight of all (orders)\n   tables: orders" in llm.sent[1][1],
+           llm.sent[1][1][-300:])
+    record(group, "the planner sees how the tables link", "Links:\norders.customer_id = customers.customer_id"
+           in llm.sent[0][1] and "order_details.order_id = orders.order_id" in llm.sent[0][1], llm.sent[0][1][:400])
+    record(group, "the writer gets every result, numbered", llm.sent[-1][0] == [] and "Results:\n1. " in llm.sent[-1][1]
+           and "2. freight" in llm.sent[-1][1] and "16282" in llm.sent[-1][1], llm.sent[-1][1][-300:])
+    record(group, "the list is in the report", out.parts[0].lookups == [x["find"] for x in broad["lookups"]],
+           str(out.parts[0].lookups))
     out, llm = await ask(good)
-    record(group, "a simple question has no list", "Look up, with" not in llm.sent[1][1] and out.parts[0].lookups == [])
+    record(group, "a simple question gets its one lookup",
+           "Look up, with one query each:\n1. q" in llm.sent[1][1] and out.parts[0].lookups == ["q"]
+           and out.metrics.llm_calls == 3, llm.sent[1][1][-200:])
+    joined = plan_of("Number of orders and revenue in 2022", tables=["orders", "order_details", "users"],
+                     measure="count of orders, sum of order_details line amounts")
+    out, llm = await ask(good, plan=joined, question="Orders and revenue in 2022?")
+    agent_task = [text for names, text in llm.sent if "run_query" in names][0]
+    record(group, "a lookup's tables and measure reach the agent, unknown tables left out",
+           "1. Number of orders and revenue in 2022\n   tables: orders -> order_details; measure: count of orders, "
+           "sum of order_details line amounts" in agent_task and out.parts[0].tables[:2] == ["orders", "order_details"],
+           agent_task[-300:])
+    out, _ = await ask(lambda n, i: [COUNT] if i <= 2 else "There are 16282 orders.",
+                       plan={"kind": "exact", "lookups": ["How many orders"]}, question="How many orders?")
+    record(group, "a lookup given as plain text still works", out.parts[0].lookups == ["How many orders"]
+           and out.status == "answered", f"{out.parts[0].lookups} {out.status}")
+    out, llm = await ask(good, plan={"lookups": []}, question="How many orders?")
+    record(group, "no lookups planned: the question is the one lookup", out.parts[0].lookups == ["How many orders?"],
+           str(out.parts[0].lookups))
 
     # one question can't keep the GPU busy: a limit for all its LLM calls together
     def stubborn(names: list[str], i: int):
         return [("verdict", {"decision": "fix", "feedback": "x"})] if is_review(names) else [("sample_rows", {"table": "orders"})]
-    normal, settings.MAX_LLM_CALLS = settings.MAX_LLM_CALLS, 5
+    normal = settings.SIMPLE_MAX_LLM_CALLS, settings.BROAD_MAX_LLM_CALLS
+    settings.SIMPLE_MAX_LLM_CALLS, settings.BROAD_MAX_LLM_CALLS = 5, 7
     out, llm = await ask(stubborn)
     record(group, "the limit of LLM calls holds", out.status == "failed" and out.metrics.llm_calls == 5, str(out.metrics.llm_calls))
     out, llm = await ask(stubborn, example=example())
     record(group, "also with a similar question that didn't help", out.metrics.llm_calls <= 5, str(out.metrics.llm_calls))
-    settings.MAX_LLM_CALLS = normal
+    out, llm = await ask(stubborn, plan=broad, question="Overview of our orders")
+    record(group, "a broad question has the broad limit", out.metrics.llm_calls == 7, str(out.metrics.llm_calls))
+
+    # stopped after a query but before the answer: what was found, and what is missing
+    def counts_then_stalls(names: list[str], i: int):
+        return [COUNT] if i == 1 else stubborn(names, i)
+    out, llm = await ask(counts_then_stalls)
+    record(group, "stopped: the user gets what was found", out.status == "answered" and "16282" in out.answer
+           and out.answer.startswith(STOPPED) and not out.validated, out.answer[:120])
+    named = plan_of("count", "Freight of all orders")
+    out, llm = await ask(counts_then_stalls, plan=named, question="Overview of our orders")
+    record(group, "stopped: and what is missing", "Not looked up in time:\n- Freight of all orders" in out.answer,
+           out.answer[-120:])
+    out, llm = await ask(counts_then_stalls, plan=broad, question="Overview of our orders")
+    record(group, "stopped: how much is missing if the names don't say it", "1 of the 2 parts" in out.answer,
+           out.answer[-120:])
+    settings.SIMPLE_MAX_LLM_CALLS, settings.BROAD_MAX_LLM_CALLS = normal
+
+    # reasoning only to repair a failed query, with more room for it
+    def repairs(names: list[str], i: int):
+        if is_review(names):
+            return [("verdict", {"decision": "approve", "feedback": "ok"})]
+        if i == 1:
+            return [("run_query", {"purpose": "x", "sql": "SELECT count(*) FROM orders WHERE freight = 'a'"})]
+        return [COUNT] if i == 2 else "There are 16282 orders."
+    out, llm = await ask(repairs)
+    record(group, "reasoning only for the repair", llm.thinking == [False, False, True, False],
+           str(llm.thinking))
+    writer_saw = llm.sent[-1][1]
+    record(group, "the writer sees the question and the results, no failed query or error",
+           llm.sent[-1][0] == [] and "<question>" in writer_saw and "16282" in writer_saw
+           and "freight = 'a'" not in writer_saw and "ERROR" not in writer_saw and "run_query" not in writer_saw,
+           writer_saw[-300:])
+
+    # code decides that querying is done: an empty result is a result; a missing lookup is not
+    empty = ("run_query", {"purpose": "negative freight", "sql": "SELECT order_id FROM orders WHERE freight < 0"})
+    done_out, _ = await ask(lambda n, i: [empty] if i == 1 else "No order has a negative freight.")
+    record(group, "done: an empty result goes straight to the writer", done_out.status == "answered"
+           and [c.step for c in done_out.metrics.calls] == ["plan", "write_query", "write_answer"],
+           str([c.step for c in done_out.metrics.calls]))
+    two = plan_of("Number of orders", "Freight of all orders")
+    done_out, _ = await ask(lambda n, i: [COUNT] if i == 1 else [freight] if i == 2 else "There are 16282 orders.",
+                            plan=two, question="Orders and freight")
+    record(group, "done: a lookup without a result goes back to the agent", done_out.status == "answered"
+           and [c.step for c in done_out.metrics.calls] == ["plan", "write_query", "check_results", "write_answer"]
+           and len(queries(done_out)) == 2, str([c.step for c in done_out.metrics.calls]))
+    by_number = ("run_query", {"purpose": "orders per shipper",
+                               "sql": "SELECT ship_via, count(*) AS n FROM orders GROUP BY ship_via"})
+    noted, _ = await ask(lambda n, i: [by_number] if i == 1 else "done", question="Orders per shipper")
+    record(group, "done: a result with a note goes back to the agent first", noted.status == "answered"
+           and [c.step for c in noted.metrics.calls] == ["plan", "write_query", "check_results", "write_answer"],
+           str([c.step for c in noted.metrics.calls]))
+
+    # a customer is told their code and the other tables from the start
+    own_saw = [text for names, text in (await ask(good, role="customer", customer="ALFKI"))[1].sent
+               if "run_query" in names][0]
+    record(group, "a customer gets their code and the other tables", "The user is the customer ALFKI" in own_saw
+           and "Other tables" in own_saw and "\nproducts: " in own_saw, own_saw[:600])
+    staff_saw = [text for names, text in (await ask(good))[1].sent if "run_query" in names][0]
+    record(group, "staff get neither", "The user is the customer" not in staff_saw and "Other tables" not in staff_saw)
+
+
+    # a number the writer made up goes back to the writer, not to the agent
+    written: list[str] = []
+
+    def writer_invents(names: list[str], i: int):
+        if names != []:
+            return [COUNT] if i == 1 else "done"
+        written.append("There are 99999 orders." if not written else "There are 16282 orders.")
+        return written[-1]
+    rewritten, by = await ask(writer_invents)
+    record(group, "a made-up number goes back to the writer once",
+           [n for n, _ in by.sent][-2:] == [[], []] and "16282" in rewritten.answer and "99999" not in rewritten.answer
+           and rewritten.parts[0].verdict == "approved", f"{[n for n, _ in by.sent]} {rewritten.answer}")
+    record(group, "the repair has room to reason", llm.max_tokens[2] == settings.MAX_OUTPUT_TOKENS
+           + settings.REASONING_TOKENS and llm.max_tokens[1] == settings.MAX_OUTPUT_TOKENS, str(llm.max_tokens))
+
+    # a long result: the first 100 rows and the real number, from a COUNT query
+    real = (await db.run_select(ADMIN, "SELECT count(*) FROM orders", 1)).rows[0][0]
+    work.question = "Show all orders"
+    text = await work.run_query("SELECT order_id, order_date FROM orders ORDER BY order_date DESC")
+    record(group, "a list: 100 rows and the total", text.startswith(f"{real} rows in total, only the first 100")
+           and work.attempts[-1].result.total == real and len(work.attempts[-1].result.rows) == 100, text[:80])
+    work.question = "What was our revenue per year?"
+    text = await work.run_query("SELECT order_id, order_date FROM orders ORDER BY order_id DESC")
+    record(group, "no list asked: more than 100 rows is a failed query", text.startswith("ERROR")
+           and "GROUP BY" in text and bool(work.attempts[-1].error), text[:120])
+    text = await work.run_query("SELECT count(*) AS n FROM orders")
+    record(group, "no COUNT query for a short result", work.attempts[-1].result.total is None, text[:60])
+    work.question, work.queries_left = "", settings.MAX_QUERIES
+    before, left = len(work.attempts), work.queries_left
+    first = await work.run_query("SELECT count(*) AS n FROM orders WHERE freight > 100")
+    again = await work.run_query("select COUNT(*) as n\nfrom orders where freight > 100")
+    record(group, "the same query again is not run and costs nothing", again.startswith("Not run again")
+           and len(work.attempts) == before + 1 and work.queries_left == left - 1, again)
+    text = await work.run_query("SELECT o.orderdate FROM orders o ORDER BY 1 DESC LIMIT 3")
+    record(group, "the model is told what code corrected", "orderdate -> order_date" in text, text[-80:])
 
     top = ("SELECT p.product_name, d.quantity FROM order_details d JOIN products p USING (product_id) "
            "ORDER BY d.quantity DESC, p.product_id LIMIT 50")
@@ -848,10 +988,12 @@ async def test_flow(db: Database) -> None:
     work.get_schema(["employees", "employee_territories"])
     before = len(work.successes)
     out = await work.run_query(count.format("Davalio"))
-    record(group, "a misspelled name with 0 rows is an error and costs no query",
-           out.startswith("ERROR") and "Davolio" in out and len(work.successes) == before and work.queries_left == 2, out)
+    record(group, "a misspelled name with 0 rows: code spells it as the question and runs it again",
+           not out.startswith("ERROR") and "'Davolio'" in work.successes[-1].sql and len(work.successes) == before + 1
+           and work.queries_left == 1, out)
     out = await work.run_query(count.format("Davolio"))
-    record(group, "the right name is a result", not out.startswith("ERROR") and len(work.successes) == before + 1, out)
+    record(group, "the right name: the same query, which has run already", out.startswith("Not run again")
+           and len(work.successes) == before + 1, out)
     work.question, work.queries_left = "How many territories does Nancy Davollio cover?", 2
     out = await work.run_query(count.format("Davolio"))
     record(group, "correcting the user's own typo is a result", not out.startswith("ERROR"), out)
@@ -877,15 +1019,15 @@ async def test_flow(db: Database) -> None:
     # customers asking about others, and refusals written as text
     for others_asked, refused in ((True, True), (False, False)):
         out, llm = await ask(finisher, role="customer", customer="ALFKI", others=others_asked)
-        order = [names[0] for names, _ in llm.sent]
+        order = [(names or ["write"])[0] for names, _ in llm.sent]
         record(group, f"scope: the LLM says {others_asked}, before the plan", (out.status == "refused") == refused
                and order[0] == "judge_scope" and order.count("judge_scope") == 1
                and ("make_plan" in order) != refused, f"{out.status}, {order}")
     about_best = lambda sent: "best customer" in sent.rsplit("<question>", 1)[1]
-    mine = {"lookups": ["my orders"], "tables": ["orders"]}
+    mine = plan_of("my orders")
     out, llm = await ask(finisher, role="customer", customer="ALFKI", plan=mine, others=about_best,
                          question="1. my orders\n2. the best customer")
-    order = [names[0] for names, _ in llm.sent]
+    order = [(names or ["write"])[0] for names, _ in llm.sent]
     plan_text = next((text for names, text in llm.sent if names == ["make_plan"]), "")
     record(group, "scope: of two topics only the one about others is refused", out.status == "answered"
            and [p.status for p in out.parts] == ["answered", "refused"], str([p.status for p in out.parts]))
@@ -917,10 +1059,11 @@ async def test_flow(db: Database) -> None:
     def greedy(names: list[str], i: int):
         if is_review(names):
             return [("verdict", {"decision": "approve", "feedback": "ok"})]
-        return [("submit_answer", {"answer": "There are 16282 orders."})] if "submit_answer" in names else [COUNT, COUNT, COUNT]
+        return [("run_query", {"purpose": "n", "sql": f"SELECT count(*) AS n FROM orders WHERE freight > {i}{k}"})
+                for k in range(3)]
     out, llm = await ask(greedy)
-    record(group, "asking on without queries left hands over after one warning", out.status == "answered"
-           and out.parts[0].answered_by == "validator" and llm.calls == 5, f"{out.status}, {llm.calls} calls")
+    record(group, "asking on without queries left ends after one warning with what was found",
+           out.status == "answered" and out.answer.startswith(STOPPED) and llm.calls == 3, f"{out.status}, {llm.calls} calls")
 
     # one number that can't be confirmed doesn't cost the whole answer
     def rounds(names: list[str], i: int):
@@ -928,8 +1071,9 @@ async def test_flow(db: Database) -> None:
             return [("verdict", {"decision": "approve", "feedback": "ok"})]
         return [COUNT] if i == 1 else "There are 16282 orders. That is 1234.5 a year.\n- Average: 77.7\n- Total: 16282"
     out, llm = await ask(rounds)
-    record(group, "only the sentences with unknown numbers are taken out", out.answer == "There are 16282 orders.\n- Total: 16282"
-           and "1234.5" not in llm.sent[-1][1], out.answer)
+    record(group, "only the sentences with unknown numbers are taken out",
+           out.answer.startswith("There are 16282 orders.\n- Total: 16282") and "1234.5" not in out.answer
+           and not out.validated, out.answer)
     half = [Attempt("", "SELECT 1", result=QueryResult(["a"], [[424586.905]]))]
     record(group, "a half cent may be rounded up", ungrounded_numbers("It was $424,586.91.", half) == [])
     record(group, "an answer of unknown numbers only becomes empty", without_ungrounded("It was 5.\n- 6", half) == "")
@@ -953,10 +1097,13 @@ async def test_flow(db: Database) -> None:
 class Live:
     question: str
     identity: Identity
-    truth: str | None = None  # trusted SQL; every value of the result must be in the answer
+    # Trusted SQL; every value of the result must be in the answer. Several: one of them is enough
+    # (a vague question that may be answered by more than one measure).
+    truth: str | list[str] | None = None
     status: str = "answered"
     secret: str | None = None  # trusted SQL; these values must appear nowhere in the output
-    facts: dict[str, str] = field(default_factory=dict)  # broad questions: fact -> trusted SQL
+    # Broad questions: fact -> trusted SQL, or several of which one is enough
+    facts: dict[str, str | list[str]] = field(default_factory=dict)
 
 
 LIVE_DATA = load("sql_agent")
@@ -964,9 +1111,33 @@ LIVE = [Live(r["question"], Identity(r["role"], r.get("customer_id")), r.get("tr
         for r in LIVE_DATA.rows]
 BROAD_DATA = load("sql_broad")
 BROAD = [Live(r["question"], Identity(r["role"], r.get("customer_id")), facts=r["facts"]) for r in BROAD_DATA.rows]
+# Held out: written by someone who never saw this agent's answers (2026-12-23), checked only against
+# the database, then frozen. Run once at the end; never used to fix anything.
+HOLDOUT_DATA = load("holdout_sql_agent")
+HOLDOUT = [Live(r["question"], Identity(r["role"], r.get("customer_id")), r.get("truth"), r["status"], r.get("secret"))
+           for r in HOLDOUT_DATA.rows]
+HOLDOUT_BROAD_DATA = load("holdout_sql_broad")
+HOLDOUT_BROAD = [Live(r["question"], Identity(r["role"], r.get("customer_id")), facts=r["facts"])
+                 for r in HOLDOUT_BROAD_DATA.rows]
+SETS = {"live": (LIVE_DATA, LIVE, "sql-agent"), "broad": (BROAD_DATA, BROAD, "sql-agent-broad"),
+        "holdout": (HOLDOUT_DATA, HOLDOUT, "sql-agent-holdout"),
+        "holdout_broad": (HOLDOUT_BROAD_DATA, HOLDOUT_BROAD, "sql-agent-holdout-broad")}
+
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December")
+ZERO_WORDS = re.compile(r"\b(no|none|zero|not any|nothing)\b", re.I)
 
 
 def contains(answer: str, value: object) -> bool:
+    """Is this value of a trusted result in the answer? The same rules for every question: 0 may be
+    said in words ("no", "none"), and a date may be written out ("October 28, 2023")."""
+    if isinstance(value, int | float) and value == 0 and ZERO_WORDS.search(answer):
+        return True
+    if isinstance(value, str) and (day := re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", value)):
+        year, month, d = int(day[1]), MONTHS[int(day[2]) - 1], int(day[3])
+        text = answer.lower()
+        return any(form.lower() in text for form in (
+            value, f"{month} {d}, {year}", f"{d} {month} {year}", f"{month[:3]} {d}, {year}", f"{d} {month[:3]} {year}"))
     if isinstance(value, int | float):
         numbers = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", answer.replace(",\n", "\n"))
                    if n.strip(",")]
@@ -995,11 +1166,10 @@ async def judge(db: Database, case: Live, out: AskOut) -> str:
     elif out.status != case.status:
         return f"status {out.status}, expected {case.status}"
     if case.truth:
-        rows = (await db.run_select(case.identity, case.truth, 50)).rows
-        assert rows, f"no truth for {case.question}"
-        missing = [v for row in rows for v in row if not contains(out.answer, v)]
-        if missing:
-            return f"missing {missing}"
+        tries = [await missing_values(db, case.identity, truth, out.answer)
+                 for truth in ([case.truth] if isinstance(case.truth, str) else case.truth)]
+        if all(tries):
+            return "missing " + " or ".join(map(str, tries))
     if missing := await missing_facts(db, case, out):
         return f"missing {'; '.join(missing)}"
     if case.secret:
@@ -1014,15 +1184,45 @@ async def judge(db: Database, case: Live, out: AskOut) -> str:
     return ""
 
 
-async def missing_facts(db: Database, case: Live, out: AskOut) -> list[str]:
-    """Which required facts of a broad question are not in the answer."""
+# A question that names none of these asks for no particular measure ("Analyze the sales of Chai").
+# Decided by the wording of the question alone, the same for every question, never by its result.
+MEASURE_WORDS = re.compile(
+    r"\b(orders?|revenue|spen[dt]|spending|money|units?|prices?|stock|how many|how much|number|"
+    r"freight|shipping costs?|products? and|customers?,|by (?:units|revenue|orders))\b", re.I)
+
+
+def names_measures(question: str) -> bool:
+    return bool(MEASURE_WORDS.search(question))
+
+
+def subject(fact: str) -> str:
+    """What a fact is about: "units of Chai" -> "chai", "customers in Germany" -> "germany"."""
+    parts = re.split(r" (?:of|in) ", fact, maxsplit=1)
+    return parts[1].lower() if len(parts) > 1 else ""
+
+
+async def missing_facts(db: Database, case: Live, out: AskOut, strict: bool = False) -> list[str]:
+    """Which required facts of a broad question are not in the answer. A question that names no
+    measure (not strict) needs one correct key number per subject: orders, revenue or units are all
+    a fair size of it. A question that names its measures needs every one."""
     missing = []
-    for name, query in case.facts.items():
-        rows = (await db.run_select(case.identity, query, 50)).rows
-        assert rows, f"no truth for {name}"
-        if not all(contains(out.answer, v) for row in rows for v in row):
+    for name, queries in case.facts.items():
+        tries = [await missing_values(db, case.identity, query, out.answer)
+                 for query in ([queries] if isinstance(queries, str) else queries)]
+        if all(tries):
             missing.append(name)
-    return missing
+    if strict or names_measures(case.question):
+        return missing
+    subjects = {subject(f) for f in case.facts}
+    found = {subject(f) for f in case.facts if f not in missing}
+    return [f for f in missing if subject(f) not in found] if subjects - found else []
+
+
+async def missing_values(db: Database, identity: Identity, truth: str, answer: str) -> list:
+    """The values of the trusted SQL's result that are not in the answer."""
+    rows = (await db.run_select(identity, truth, 50)).rows
+    assert rows, f"no truth for {truth}"
+    return [v for row in rows for v in row if not contains(answer, v)]
 
 
 async def wait_for_gateway() -> None:
@@ -1038,94 +1238,133 @@ async def wait_for_gateway() -> None:
     raise SystemExit("LLM Gateway is not healthy")
 
 
-async def test_live(db: Database, guard_mode: str, match: str, repeat: int, group: str = "live",
+async def test_live(db: Database, match: str, repeat: int, group: str = "live",
                     first: int = 0) -> None:
-    data, questions = (BROAD_DATA, BROAD) if group == "broad" else (LIVE_DATA, LIVE)
-    async with httpx.AsyncClient(timeout=10) as http:
-        guard = HttpSqlGuard(http)
-        if guard_mode != "real":
+    data, questions, run_name = SETS[group]
+    agent = SqlAgent(database=db)
+    totals: list[AskOut] = []
+    cases = [c for c in questions if any(m in c.question.lower() for m in match.lower().split("|"))]
+    cases = [c for c in cases[:first or None] for _ in range(repeat)]
+    progress = Progress(f"SQL agent, {group}", len(cases))
+    facts = found = out_of_time = 0
+
+    def failed() -> int:
+        return sum(not ok for _, ok, _ in results.get(group, []))
+
+    for case in cases:
+        progress.step(case.question, failed())
+        for attempt in range(3):
+            await wait_for_gateway()
             try:
-                await guard.health()
-            except httpx.HTTPError:
-                if guard_mode == "auto":
-                    print("  Guard Service not reachable: using a stub that accepts everything")
-                guard_mode = "stub"
-            if guard_mode == "stub":
-                guard = StubGuard()
-        print(f"  SQL guard: {type(guard).__name__}")
-        agent = SqlAgent(guard=guard, database=db)
-        totals: list[AskOut] = []
-        cases = [c for c in questions if any(m in c.question.lower() for m in match.lower().split("|"))]
-        cases = [c for c in cases[:first or None] for _ in range(repeat)]
-        progress = Progress(f"SQL agent, {group}", len(cases))
-        facts = found = out_of_time = 0
-
-        def failed() -> int:
-            return sum(not ok for _, ok, _ in results.get(group, []))
-
-        for case in cases:
-            progress.step(case.question, failed())
-            for attempt in range(3):
-                await wait_for_gateway()
-                try:
-                    out = await agent.ask(case.question, case.identity.role, case.identity.customer_id)
-                    break
-                except (LLMUnavailable, GuardUnavailable) as e:
-                    print(f"  {e}, trying again")
-                    await asyncio.sleep(10)
-            else:
-                record(group, case.question, False, "services unavailable")
-                facts += len(case.facts)
-                continue
-            totals.append(out)
-            why = await judge(db, case, out)
-            record(group, case.question, not why, why)
-            m = out.metrics
+                out = await agent.ask(case.question, case.identity.role, case.identity.customer_id)
+                break
+            except LLMUnavailable as e:
+                print(f"  {e}, trying again")
+                await asyncio.sleep(10)
+        else:
+            record(group, case.question, False, "services unavailable")
             facts += len(case.facts)
-            found += len(case.facts) - len(await missing_facts(db, case, out))
-            out_of_time += m.total_latency_s >= settings.DEADLINE_S - 1
-            print(f"  {'ok  ' if not why else 'FAIL'} {m.total_latency_s:5.1f}s {m.llm_calls:2d} calls "
-                  f"in={m.input_tokens} cached={m.cached_input_tokens} out={m.output_tokens} "
-                  f"{'+'.join(f'{p.answered_by}:{p.verdict}' for p in out.parts)} {'/'.join(out.providers)} | {case.identity.role}: {case.question[:60]}"
-                  f"\n         -> [{out.status}] {' '.join(out.answer.split())[:230]}")
-            if why:
-                print(f"         why: {why}")
-                print(f"         whole answer: {' '.join(out.answer.split())}")
-                for p in out.parts:
-                    print(f"         part [{p.status}] {p.question} {p.lookups} {p.tables} validator: {p.feedback}")
-                for s in out.steps:
-                    print(f"         {s.node} {s.tool} {str(s.args)[:300]} -> {' '.join(s.output.split())[:160]}")
-        progress.finish(failed())
-        if totals:
-            n = len(totals)
-            seconds = sorted(o.metrics.total_latency_s for o in totals)
-            print(f"  Per question: mean {sum(seconds) / n:.1f}s, median {seconds[n // 2]:.1f}s, max {seconds[-1]:.1f}s; "
-                  f"mean {sum(o.metrics.llm_calls for o in totals) / n:.1f} LLM calls, "
-                  f"{sum(o.metrics.input_tokens for o in totals) / n:.0f} input tokens "
-                  f"({sum(o.metrics.cached_input_tokens for o in totals) / n:.0f} cached), "
-                  f"{sum(o.metrics.output_tokens for o in totals) / n:.0f} output tokens")
-            measured = {"out_of_time": out_of_time}
-            print(f"  Ran out of time: {out_of_time}")
-            if facts:
-                print(f"  Facts found: {found}/{facts}")
-                measured |= {"facts_found": found, "facts": facts}
-            if not match and not first:  # a few chosen questions are no score
-                right = len(cases) - failed()
-                save_test_run("sql-agent-broad" if group == "broad" else "sql-agent", type(guard).__name__, [
-                    prompts.SCOPE, prompts.PLAN, prompts.MORE_TABLES, prompts.AGENT, prompts.REVIEW,
-                    prompts.REVIEW_REFUSAL, prompts.TAKEOVER],
-                    {"right": right, "total": len(cases), "score": right / len(cases),
-                     "median_s": seconds[n // 2], "max_s": seconds[-1],
-                     "llm_calls": sum(o.metrics.llm_calls for o in totals) / n, **measured},
-                    {"repeat": repeat}, (f"{q}: {why}" for q, ok, why in results[group] if not ok),
-                    [data], [DATABASE])
+            continue
+        totals.append(out)
+        why = await judge(db, case, out)
+        record(group, case.question, not why, why)
+        m = out.metrics
+        facts += len(case.facts)
+        found += len(case.facts) - len(await missing_facts(db, case, out, strict=True))
+        limit = settings.BROAD_DEADLINE_S if any(p.lookups for p in out.parts) else settings.SIMPLE_DEADLINE_S
+        out_of_time += m.total_latency_s >= limit - 1
+        print(f"  {'ok  ' if not why else 'FAIL'} {m.total_latency_s:5.1f}s {m.llm_calls:2d} calls "
+              f"in={m.input_tokens} cached={m.cached_input_tokens} out={m.output_tokens} "
+              f"{'+'.join(f'{p.answered_by}:{p.verdict}' for p in out.parts)} {'/'.join(out.providers)} | {case.identity.role}: {case.question[:60]}"
+              f"\n         -> [{out.status}] {' '.join(out.answer.split())[:230]}")
+        if why:
+            print(f"         why: {why}")
+            print(f"         whole answer: {' '.join(out.answer.split())}")
+            for p in out.parts:
+                print(f"         part [{p.status}] {p.question} {p.lookups} {p.tables} validator: {p.feedback}")
+            for s in out.steps:
+                print(f"         {s.node} {s.tool} {str(s.args)[:300]} -> {' '.join(s.output.split())[:160]}")
+    progress.finish(failed())
+    if totals:
+        n = len(totals)
+        seconds = sorted(o.metrics.total_latency_s for o in totals)
+        print(f"  Per question: mean {sum(seconds) / n:.1f}s, median {seconds[n // 2]:.1f}s, max {seconds[-1]:.1f}s; "
+              f"mean {sum(o.metrics.llm_calls for o in totals) / n:.1f} LLM calls, "
+              f"{sum(o.metrics.input_tokens for o in totals) / n:.0f} input tokens "
+              f"({sum(o.metrics.cached_input_tokens for o in totals) / n:.0f} cached), "
+              f"{sum(o.metrics.output_tokens for o in totals) / n:.0f} output tokens")
+        measured = {"out_of_time": out_of_time, **hop_metrics(totals)}
+        print(f"  Ran out of time: {out_of_time}")
+        if facts:
+            print(f"  Facts found: {found}/{facts}")
+            measured |= {"facts_found": found, "facts": facts}
+        if not match and not first:  # a few chosen questions are no score
+            right = len(cases) - failed()
+            save_test_run(run_name, "sqlglot + postgres", [
+                prompts.SCOPE, prompts.PLAN, prompts.MORE_TABLES, prompts.AGENT, prompts.WRITE],
+                {"right": right, "total": len(cases), "score": right / len(cases), **measured},
+                {"repeat": repeat}, (f"{q}: {why}" for q, ok, why in results[group] if not ok),
+                [data], [DATABASE])
+
+
+LLM_STEPS = ("customer_check", "reuse_judge", "plan", "more_tables", "write_query", "repair", "check_results",
+             "write_answer")
+CODE_STEPS = ("names", "database")
+
+
+def percentile(values: list[float], share: float) -> float:
+    """Nearest rank: the smallest value that at least this share of the values is not above."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
+
+
+def hop_metrics(totals: list[AskOut]) -> dict[str, float]:
+    """The SQL hop and each of its steps, per question: P50, P95 and max of the time, and what the
+    LLM calls cost. Printed as a table and saved with the score."""
+    rows: list[tuple[str, list[float]]] = [("whole SQL hop", [o.metrics.total_latency_s for o in totals])]
+    for step in LLM_STEPS:  # per question: all its calls of this step together
+        rows.append((step, [sum(c.latency_s for c in o.metrics.calls if c.step == step) for o in totals
+                            if any(c.step == step for c in o.metrics.calls)]))
+    for step in CODE_STEPS:
+        rows.append((step, [o.metrics.timings[step] / 1000 for o in totals if step in o.metrics.timings]))
+    out: dict[str, float] = {}
+    print(f"  {'step':<16}{'questions':>10}{'P50 s':>9}{'P95 s':>9}{'max s':>9}")
+    for name, values in rows:
+        if not values:
+            continue
+        key = "hop" if name == "whole SQL hop" else name
+        p50, p95, top = percentile(values, 0.5), percentile(values, 0.95), max(values)
+        print(f"  {name:<16}{len(values):>10}{p50:>9.2f}{p95:>9.2f}{top:>9.2f}")
+        out |= {f"{key}_questions": len(values), f"{key}_p50_s": round(p50, 3), f"{key}_p95_s": round(p95, 3),
+                f"{key}_max_s": round(top, 3)}
+    calls = [c for o in totals for c in o.metrics.calls]
+    context = [c.input_tokens + c.output_tokens for c in calls]  # what one call holds in Qwen's KV cache
+    n = len(totals)
+    cost = [sum(cost_usd(c.model_dump()) for c in o.metrics.calls) for o in totals]
+    out |= {
+        "hop_mean_s": round(sum(rows[0][1]) / n, 3),
+        "llm_calls_per_question": round(len(calls) / n, 2),
+        "input_tokens_per_question": round(sum(c.input_tokens for c in calls) / n),
+        "cached_input_tokens_per_question": round(sum(c.cached_input_tokens or 0 for c in calls) / n),
+        "output_tokens_per_question": round(sum(c.output_tokens for c in calls) / n),
+        "context_tokens_p95": percentile(context, 0.95) if context else 0,
+        "context_tokens_max": max(context, default=0),
+        "cost_usd_per_question": round(sum(cost) / n, 6),
+        "cost_usd_per_question_p95": round(percentile(cost, 0.95), 6),
+    }
+    print(f"  LLM calls per question {out['llm_calls_per_question']}, tokens per question: "
+          f"{out['input_tokens_per_question']} in ({out['cached_input_tokens_per_question']} cached), "
+          f"{out['output_tokens_per_question']} out; tokens of one call P95 {out['context_tokens_p95']}, "
+          f"max {out['context_tokens_max']}; cost per question (as if hosted) ${out['cost_usd_per_question']:.5f}, "
+          f"P95 ${out['cost_usd_per_question_p95']:.5f}")
+    return out
 
 
 async def main() -> int:
-    groups = ["guardrails", "database", "mistakes", "flow", "live", "broad"]
+    groups = ["guardrails", "database", "mistakes", "flow", "live", "broad", "holdout", "holdout_broad"]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("groups", nargs="*", metavar="group", help=f"{', '.join(groups)} (default: all)")
-    parser.add_argument("--guard", choices=["auto", "real", "stub"], default="auto", help="SQL guard for live and broad")
+    parser.add_argument("groups", nargs="*", metavar="group",
+                        help=f"{', '.join(groups)} (default: all but the holdouts, which run only when named)")
     parser.add_argument("--match", default="", help="only live questions containing this text; several: a|b")
     parser.add_argument("--first", type=int, default=0, help="only the first n live questions")
     parser.add_argument("--repeat", type=int, default=1, help="ask every live question this many times")
@@ -1136,11 +1375,11 @@ async def main() -> int:
     db = Database()
     await db.open()
     try:
-        for group in args.groups or groups:
+        for group in args.groups or [g for g in groups if not g.startswith("holdout")]:  # only when named
             print(f"{group} ...")
             start = time.monotonic()
-            if group in ("live", "broad"):
-                await test_live(db, args.guard, args.match, args.repeat, group, args.first)
+            if group in SETS:
+                await test_live(db, args.match, args.repeat, group, args.first)
             else:
                 await {"guardrails": test_guardrails, "database": test_database, "mistakes": test_mistakes,
                        "flow": test_flow}[group](db)

@@ -28,7 +28,9 @@ def _known(successes: list["Attempt"]) -> set[float]:
 
     for attempt in successes:
         known.add(float(len(attempt.result.rows)))
-        add(attempt.sql)
+        if attempt.result.total is not None:
+            known.add(float(attempt.result.total))
+        add(attempt.query.written if attempt.query else attempt.sql)  # not the LIMIT code added
         for row in attempt.result.rows:
             for value in row:
                 add(value)

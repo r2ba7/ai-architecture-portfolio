@@ -14,7 +14,7 @@ from ingestion.description import DESCRIBE
 from judge.prompts import CAUSE, SCORE
 from models import settings as model_settings
 from models.scope import scope_request
-from sql_agent.prompts import AGENT, MORE_TABLES, PLAN, REVIEW, REVIEW_REFUSAL, SAME_QUERY, SCOPE, TAKEOVER
+from sql_agent.prompts import AGENT, MORE_TABLES, PLAN, SAME_QUERY, SCOPE, WRITE
 
 from .prompt import Prompt
 
@@ -28,7 +28,7 @@ EMBEDDING_QUERY = Prompt(
 PROMPTS = (
     INPUT_AGENT_PROMPT, ONE_STEP, REWRITE_MESSAGE, SPLIT, ROUTE_PROMPT, CLARIFY, CONVERSATION_ANSWER, SUMMARIZE,
     SAME_ANSWER_PROMPT, COMBINE_PROMPT, REWRITE, ANSWER, VERIFY_ANSWER,
-    SCOPE, SAME_QUERY, PLAN, MORE_TABLES, AGENT, TAKEOVER, REVIEW, REVIEW_REFUSAL,
+    SCOPE, SAME_QUERY, PLAN, MORE_TABLES, AGENT, WRITE,
     DESCRIBE, SCORE, CAUSE, DECISION_SCOPE, EMBEDDING_QUERY,
 )
 if len({p.id for p in PROMPTS}) != len(PROMPTS):
