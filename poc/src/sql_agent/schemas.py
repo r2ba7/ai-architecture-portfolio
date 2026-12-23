@@ -13,9 +13,11 @@ Role = Literal["admin", "employee", "customer"]
 Status = Literal["answered", "refused", "unanswerable", "failed"]
 
 
+# "validator" only in records saved before the reviewer was removed (2026-12-23); kept so they still load.
 Node = Literal["planner", "agent", "validator"]
 # Can an earlier question be reused for this one? (reuse.py)
 Reusable = Literal["same", "different"]
+# approved: the code checks confirmed the answer. "rejected" only in records saved before the reviewer was removed.
 Verdict = Literal["approved", "rejected", "no_verdict"]
 
 # What the agent is doing right now, reported while it works.
@@ -111,7 +113,7 @@ class Metrics(BaseModel):
 
 
 class Step(BaseModel):
-    """One tool call made by the agent or the validator."""
+    """One tool call made by the agent."""
 
     node: Node
     tool: str
@@ -136,6 +138,16 @@ class QueryReport(BaseModel):
     duration_ms: int = 0  # in the database, with the COUNT query if there was one
 
 
+class PlotData(BaseModel):
+    """A chart of one query result, decided by code (plot.py). rows: [x, y1, y2, ...] per point."""
+
+    kind: Literal["line", "bar"]
+    title: str  # what the query finds out
+    x: str  # column name
+    y: list[str]  # column names, one series each
+    rows: list[list[str | float | None]]
+
+
 class PartReport(BaseModel):
     """How the question was answered. A topic that a customer may not ask about has a report of its own."""
 
@@ -145,11 +157,12 @@ class PartReport(BaseModel):
     status: Status
     answer: str
     queries: list[QueryReport]
-    answered_by: Literal["agent", "validator"]  # the validator takes over if the agent gets stuck
+    answered_by: Literal["agent", "validator"]  # always "agent" now; "validator" only in older saved records
     verdict: Verdict
     feedback: str | None = None
     started_at: float = 0  # Unix time
     duration_ms: int = 0
+    plots: list[PlotData] = []  # charts of the results the answer is based on; empty if none fits
 
 
 class AskOut(BaseModel):

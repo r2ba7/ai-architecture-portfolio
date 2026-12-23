@@ -66,8 +66,8 @@ MAX_QUERIES = int(os.getenv("SQL_AGENT_MAX_QUERIES", "5"))  # run_query calls
 MAX_TOTAL_TOKENS = int(os.getenv("SQL_AGENT_MAX_TOTAL_TOKENS", "45000"))  # agent input + output
 MAX_REPAIRS = int(os.getenv("SQL_AGENT_MAX_REPAIRS", "2"))  # LLM calls that repair a failed query
 # Hard stops per question: time and all its LLM calls together (customer check, reuse judge, plan,
-# agent, checks, corrections, validator). The GPU is shared, so one difficult question must not keep
-# it busy while others wait. A question is broad if the plan gives several lookups. When a stop is
+# more tables, agent, repairs, writer). The GPU is shared, so one difficult question must not keep
+# it busy while others wait. A question is broad if the plan gives 2 or more lookups. When a stop is
 # reached, the user gets what was found so far and what is missing.
 SIMPLE_DEADLINE_S = float(os.getenv("SQL_AGENT_SIMPLE_DEADLINE_S", "20"))
 SIMPLE_MAX_LLM_CALLS = int(os.getenv("SQL_AGENT_SIMPLE_MAX_LLM_CALLS", "6"))

@@ -170,8 +170,8 @@ class Workspace:
         return [t for t in self.tables if t in names and t not in self.described]
 
     async def find_codes(self) -> None:
-        """Which words of the question are customer codes? Without this, the agent and the validator
-        take a code like BONAP for a company name, find nothing and report 0 orders. A customer only
+        """Which words of the question are customer codes? Without this, the agent takes a code
+        like BONAP for a company name, find nothing and report 0 orders. A customer only
         ever finds their own."""
         words = sorted({w.upper() for w in re.findall(r"\b[A-Za-z]{5}\b", self.question)})
         if not words or "customers" not in self.tables:

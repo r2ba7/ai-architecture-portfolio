@@ -38,7 +38,8 @@ from monitoring.track import stage
 from . import planner, prompts, settings
 from .database import Database, Identity
 from .fill import fill_in
-from .graph import RECURSION_LIMIT, REFUSALS, RunContext, build_graph, run_ready
+from .graph import RECURSION_LIMIT, REFUSALS, RunContext, build_graph, latest_results, run_ready
+from .plot import plot_of
 from .hooks import AgentHook, emit, total
 from .llm import GatewayChat, build_llm, metrics_of
 from .reuse import judge_reuse
@@ -253,10 +254,12 @@ class SqlAgent:
         if begin is None:
             return None
         state = await self._graph.ainvoke(begin, context=mine, config=config)
+        plots = [p for a in latest_results(work) if (p := plot_of(a.result, a.purpose.strip()))] \
+            if state["status"] == "answered" else []
         return PartReport(
             question=run.question, lookups=plan.lookups, tables=list(work.described), status=state["status"],
             answer=state["answer"], queries=[_report(a) for a in work.attempts],
-            answered_by="agent", verdict=state.get("verdict", "no_verdict"),
+            answered_by="agent", verdict=state.get("verdict", "no_verdict"), plots=plots,
             started_at=started_at, duration_ms=round((time.monotonic() - start) * 1000))
 
     async def names(self) -> dict[str, list[str]]:

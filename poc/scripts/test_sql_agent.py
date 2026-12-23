@@ -5,11 +5,12 @@
                  refuse writes, identity changes and other customers' rows
     mistakes     totals that a join inflates and dates that cut off a day must be rejected
     flow         the planner and the graph with a scripted LLM: every path ends
+    plot         which query results get a chart (plot_data), on real results
     live         real questions through the LLM Gateway, checked against values computed in SQL
     broad        the same with overviews, analyses and comparisons: every required fact must be there
 
 Run:  uv run python scripts/test_sql_agent.py                 (everything)
-      uv run python scripts/test_sql_agent.py guardrails database mistakes flow
+      uv run python scripts/test_sql_agent.py guardrails database mistakes flow plot
       uv run python scripts/test_sql_agent.py live --match "orders|revenue"
 
 Needs scripts/setup_sql_agent_role.py. No test can change data: write attempts run in
@@ -44,6 +45,7 @@ from sql_agent.guardrails import SqlRejected, validate
 from sql_agent.hooks import AgentHook
 from sql_agent.llm import LLMUnavailable
 from sql_agent.loop import selector_loop
+from sql_agent.plot import plot_of
 from sql_agent.mistakes import (
     check_count_label,
     check_dates,
@@ -469,6 +471,51 @@ async def test_mistakes(db: Database) -> None:
                 why = str(e)
             record("mistakes: must reject" if wrong else "mistakes: must pass", query[:110],
                    (why != "accepted") == wrong, why)
+
+
+# --- charts of query results --------------------------------------------------------------------
+
+PLOTS = [  # (query as admin, kind or None, x, y)
+    ("SELECT DATE_TRUNC('year', order_date) AS year, count(*) AS n FROM orders GROUP BY 1 ORDER BY 1 DESC",
+     "line", "year", ["n"]),
+    ("SELECT EXTRACT(YEAR FROM order_date) AS year, round(sum(freight)::numeric, 2) AS freight FROM orders "
+     "GROUP BY 1 ORDER BY 1", "line", "year", ["freight"]),
+    ("SELECT to_char(order_date, 'YYYY-MM') AS month, count(*) AS orders, round(sum(freight)::numeric, 2) AS freight "
+     "FROM orders WHERE order_date >= DATE '2022-01-01' AND order_date < DATE '2023-01-01' GROUP BY 1 ORDER BY 1",
+     "line", "month", ["orders", "freight"]),
+    ("SELECT ship_country, count(*) AS n FROM orders GROUP BY 1 ORDER BY 2 DESC LIMIT 5", "bar", "ship_country", ["n"]),
+    ("SELECT p.product_name, c.category_name, sum(d.quantity) AS units FROM order_details d JOIN products p "
+     "USING (product_id) JOIN categories c USING (category_id) GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 5",
+     "bar", "product_name", ["units"]),  # the category repeats: the product is the only label
+    ("SELECT s.company_name, count(*) AS orders FROM orders o JOIN shippers s ON s.shipper_id = o.ship_via GROUP BY 1",
+     "bar", "company_name", ["orders"]),
+    ("SELECT c.customer_id, c.company_name, sum(d.unit_price * d.quantity * (1 - d.discount)) AS revenue "
+     "FROM customers c JOIN orders o USING (customer_id) JOIN order_details d USING (order_id) GROUP BY 1, 2 "
+     "ORDER BY 3 DESC LIMIT 5", "bar", "company_name", ["revenue"]),  # the name, not the code
+    ("SELECT e.first_name, e.last_name, count(*) AS orders FROM orders o JOIN employees e USING (employee_id) "
+     "GROUP BY 1, 2", None, "", []),  # first and last name: neither alone is the label
+    ("SELECT count(*) AS n FROM orders", None, "", []),  # one row
+    ("SELECT ship_country, count(*) AS n FROM orders GROUP BY 1", None, "", []),  # 21 bars are too many
+    ("SELECT ship_via, count(*) AS n FROM orders GROUP BY 1", None, "", []),  # ids, no names
+    ("SELECT order_id, order_date, shipped_date FROM orders ORDER BY order_date DESC LIMIT 10", None, "", []),
+    ("SELECT company_name, city FROM customers WHERE country = 'Germany'", None, "", []),  # no numbers
+]
+
+
+async def test_plot(db: Database) -> None:
+    group = "plot"
+    for query, kind, x, y in PLOTS:
+        result = await db.run_select(ADMIN, query, settings.MAX_ROWS)
+        plot = plot_of(result, "t")
+        got = None if plot is None else (plot.kind, plot.x, plot.y)
+        record(group, f"{kind or 'no chart'}: {query[:70]}", got == (None if kind is None else (kind, x, y)), str(got))
+    line = plot_of(await db.run_select(ADMIN, PLOTS[0][0], settings.MAX_ROWS), "t")
+    record(group, "a line runs from the oldest point, a year date without its time",
+           line.rows[0][0] == "2012-01-01" and line.rows[-1][0] == "2023-01-01", str(line.rows[:2]))
+    cut = await db.run_select(ADMIN, "SELECT order_date, freight FROM orders", settings.MAX_ROWS)
+    record(group, "a result that was cut off gets no chart", cut.truncated and plot_of(cut, "t") is None)
+    record(group, "a year in a time column is a whole number", plot_of(
+        await db.run_select(ADMIN, PLOTS[1][0], settings.MAX_ROWS), "t").rows[0][0] == 2012)
 
 
 # --- flow with a scripted LLM -------------------------------------------------------------------
@@ -898,6 +945,12 @@ async def _flow(db: Database) -> None:
     record(group, "done: a result with a note goes back to the agent first", noted.status == "answered"
            and [c.step for c in noted.metrics.calls] == ["plan", "write_query", "check_results", "write_answer"],
            str([c.step for c in noted.metrics.calls]))
+    record(group, "ids without names get no chart", noted.parts[0].plots == [], str(noted.parts[0].plots))
+    by_country = ("run_query", {"purpose": "top 5 countries", "sql": "SELECT ship_country, count(*) AS n FROM orders "
+                                "GROUP BY 1 ORDER BY 2 DESC LIMIT 5"})
+    charted, _ = await ask(lambda n, i: [by_country] if i == 1 else "done", question="Top 5 countries by orders")
+    record(group, "an answered ranking carries its bar chart", [(p.kind, p.title, len(p.rows)) for p in charted.parts[0].plots]
+           == [("bar", "top 5 countries", 5)], str(charted.parts[0].plots)[:200])
     record(group, "code lists every row of a result of several rows, after the writer's sentence",
            noted.answer.count("\n- ship via: ") == 3 and noted.answer.index("orders per shipper (3):") > 0
            and noted.parts[0].verdict == "approved", noted.answer[-300:])
@@ -1375,7 +1428,7 @@ def hop_metrics(totals: list[AskOut]) -> dict[str, float]:
 
 
 async def main() -> int:
-    groups = ["guardrails", "database", "mistakes", "flow", "live", "broad", "holdout", "holdout_broad"]
+    groups = ["guardrails", "database", "mistakes", "flow", "plot", "live", "broad", "holdout", "holdout_broad"]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("groups", nargs="*", metavar="group",
                         help=f"{', '.join(groups)} (default: all but the holdouts, which run only when named)")
@@ -1396,7 +1449,7 @@ async def main() -> int:
                 await test_live(db, args.match, args.repeat, group, args.first)
             else:
                 await {"guardrails": test_guardrails, "database": test_database, "mistakes": test_mistakes,
-                       "flow": test_flow}[group](db)
+                       "flow": test_flow, "plot": test_plot}[group](db)
             print(f"  done in {time.monotonic() - start:.1f}s")
     finally:
         await db.close()

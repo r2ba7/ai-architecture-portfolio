@@ -307,25 +307,29 @@ The page shows each step in a progress bar, and each source expands to its passa
 
 ### 4.9 SQL agent
 
-The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from the Northwind database.
+The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from the Northwind database. It is a workflow with one agentic step: code runs the steps around it in a fixed order, and only the query loop lets the LLM choose its next tool.
 
-1. **Customer check** (customers only): does the question need other customers' data, or figures of the whole company? A separate LLM call answers before anything is planned. If so, it is refused.
-2. **Plan**: sees only the names and purpose of the tables. It splits a broad question into at most 5 small ones and picks candidate tables for each. This holds for 100 tables too, because no schema is in the prompt yet.
-3. **Schema**: code fetches purpose, columns, types and keys of the candidates. The agent starts with a fresh context that holds only these. A query on a table whose schema it hasn't seen is not run. `need_table` gets another table, once.
-4. **Query**: it writes SQL, reads errors and tries again.
-5. **Review**: a second LLM call with a fresh context checks every query, result and the draft. If the agent gets stuck, the validator finishes the work, and that answer is reviewed too. A rejected answer is not shown.
-6. **Join**: code puts the answers of the parts together.
+1. **Names** (code): which names in the question are in the database, and what they are ("Chai is a product, products.product_id = 1"). The plan and the agent get them with their ids.
+2. **Customer check** (customers only): does the question need other customers' data, or figures of the whole company? A separate LLM call answers before anything is planned. If so, it is refused.
+3. **Plan**: sees the names and purpose of every table and how the tables link (their foreign keys), but no columns, so it holds for 100 tables too. It always gives at least one lookup, at most 5. Each lookup says what it finds, the tables it reads in link order, and its measure (what is counted or added up, over which table's rows), in the user's words and never as columns. A request to change, cancel, create or delete something is flagged (`change_request`) and refused by code; the agent doesn't run.
+4. **Schema** (code): purpose, columns, types and keys of the planned tables. The agent starts with a fresh context that holds only these. A query on a table whose columns it hasn't seen is not run. `need_table` gets another table, once.
+5. **Query** (the agent): one query per lookup, all in one reply. It reads errors and repairs only the failed query, at most twice, with reasoning on for the repair only. If no column holds what is asked, it says so (`cannot_answer`) instead of answering with another column. Code decides that querying is done: every lookup has a result, and no result has a note for the agent (such as "join the name").
+6. **Write**: a separate LLM call with a fresh context: the question and the latest result of each query, nothing else. It writes the sentences; code adds every result of several rows as a list with all its rows and their number. Code checks every number and date against the results; a made-up one goes back to the writer once, and what is still not confirmed is left out.
+7. **Join**: code puts the answers of the parts together.
 
-- **Who sees what:** staff see every customer's data in 13 tables; a customer sees only their own rows in 6 tables. The identity comes from the login token, never from the message.
+- **Who sees what:** staff see every customer's data in 13 tables; a customer sees only their own rows in 6 tables. The identity comes from the login token, never from the message. A customer's agent is told their customer code and the other tables from the start.
 - **Read-only, in three layers:** a parsed allowlist (one SELECT, known tables, columns and functions), a database role that can only read, and row-level security with an identity the role can't change. These block what is dangerous and nothing else. The SQL guard model (SQLQueryShield) was removed on 2026-12-23: it blocked a third of correct queries and missed `OR 1=1` and `UNION ... password_hash`, which the database alone refuses or keeps inside the user's rows.
 - **No invented numbers:** numbers and dates in an answer must come from a query result.
-- **Silent mistakes are caught in code:** counts and sums inflated by a join, revenue without the discount, date limits that cut off the last day, filters and periods nobody asked for, misspelled names, and a number where a name belongs ("shipper 1").
-- **Staff see all the work** as an expandable hint: every query with its result or error, and the validator's verdict. Customers don't.
-- **Column descriptions:** every column has a description and an example value in the database, and the agent gets them with the schema. Values for private columns are made up.
-- **Long lists:** "show all my orders" gives the total and the newest 10. Any other result of more than 20 rows is answered with the number of rows and the first 10.
+- **Silent mistakes are caught in code:** counts and sums inflated by a join (also inside a subquery), revenue without the discount, date limits that cut off the last day, filters and periods nobody asked for, misspelled names, and a number where a name belongs ("shipper 1").
+- **Staff see all the work** as an expandable hint: every query with its result or error, and whether the code checks confirmed the answer. Customers don't.
+- **Column descriptions:** every table and column has a short description and an example value in the database, and the agent gets them with the schema ("There is no amount column: sales = unit_price * quantity * (1 - discount)"). Values for private columns are made up.
+- **Long lists:** a result returns at most 100 rows, and code adds the real total with a COUNT query. "Show all my orders" gives the total and the newest 10. A result of more than 100 rows for a question that asks for no list is a failed query, to be added up instead.
+- **Charts (`plot_data`):** code decides from a result's shape, without an LLM, whether it gets a chart: a time column with 1 to 3 number columns is a line (revenue per year), one name column with numbers and 2 to 20 rows is a bar (top 5 customers), anything else gets none. The chart holds the result's own numbers; every answered part returns its charts in `plots`. The frontend doesn't draw them yet.
+- **Time is limited:** a simple question has 20 s and 6 LLM calls, a broad one (2 or more lookups) 40 s and 8. Then the user gets the results so far and what is missing.
+- **"Last year" and "this year"** are given to the plan and the agent as plain years, from the simulated today.
 - One question runs at a time, because Qwen's context is shared.
 
-`scripts/test_sql_agent.py` tests the guardrails, the database role, the mistake checks and the flow (384 checks), and 66 real questions with `live`. `broad` asks 110 overviews, analyses and comparisons with 297 required facts (not finished yet). `scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
+`scripts/test_sql_agent.py` tests the guardrails (219 checks), the database role (57), the mistake checks (56), the flow with a scripted LLM (152) and the charts (16), and real questions on Qwen: `live` (75) and `broad` (110 overviews, analyses and comparisons with 297 required facts). `holdout` (40) and `holdout_broad` (27) were written outside this project and run only when named. Facts are counted strictly next to the score. `scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
 
 | Who decides | Right | Time |
 |---|---|---|
@@ -334,13 +338,15 @@ The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from t
 
 On the 34 questions that were written after its wording was chosen, the separate call gets 61 of 68 right. Every miss is a question about the company that was taken as one about the customer. No data leaks then: row-level security still returns only the customer's own rows, but their own figure is shown as if it were the company's.
 
-| Real questions | Result |
-|---|---|
-| Right | 65/66; the miss was a false alarm of the leak check, since fixed |
-| Other customers' data in anything the agent returned | none |
-| Time per question (earlier run of 63) | median 21.1 s, mean 32.5 s, max 240 s |
+Last run (2026-12-23, Qwen 3.5-4B):
 
-Qwen's reasoning stays on: without it, 37 of the first 52 questions were right.
+| Set | Right | Hop P50 / P95 | LLM calls per question |
+|---|---|---|---|
+| `live` | 71/75 | 6.0 s / 18.0 s | 3.2 |
+| `holdout` | 37/40 | 4.9 s / 11.4 s | 3.4 |
+| `holdout_broad` | 21/27, 78/94 facts | 10.1 s / 13.8 s | 3.7 |
+
+The holdout sets were used to find general weaknesses (plan measures, the writer, refusals), so their scores are tuned on; a clean score needs a new frozen set. Qwen's reasoning is off, except when it repairs a failed query.
 
 ### 4.10 Conversations, feedback and logs
 
@@ -428,10 +434,8 @@ A score only means something together with the exact prompt and data it was meas
 | `sql.reuse.judge` | Does an earlier query answer this question? One letter |
 | `sql.plan.lookups` | Decide what to look up, and in which tables |
 | `sql.plan.more_tables` | Find the tables the agent is missing |
-| `sql.agent.answer` | Write queries, read their results and answer |
-| `sql.agent.takeover` | Finish the work when the agent ran out of budget |
-| `sql.review.answer` | Check a draft answer with a fresh context |
-| `sql.review.refusal` | Check whether declining to answer is right |
+| `sql.agent.answer` | Write queries and check that their results answer the question |
+| `sql.answer.write` | Write the answer from the question and the query results only |
 | `ingestion.document.describe` | Describe an uploaded document, for the admin to review |
 | `judge.answer.score` | Judge a saved answer: rationale, then three yes/no scores |
 | `judge.answer.cause` | Find what went wrong with an answer that failed or got a thumbs down |
