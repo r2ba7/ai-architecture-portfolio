@@ -806,8 +806,8 @@ async def _flow(db: Database) -> None:
            in llm.sent[0][1] and "order_details.order_id = orders.order_id" in llm.sent[0][1], llm.sent[0][1][:400])
     record(group, "the writer gets every result, numbered", llm.sent[-1][0] == [] and "Results:\n1. " in llm.sent[-1][1]
            and "2. freight" in llm.sent[-1][1] and "16282" in llm.sent[-1][1], llm.sent[-1][1][-300:])
-    record(group, "the writer sees the row count in brackets, apart from the values",
-           "(1 row)\nn\n16282" in llm.sent[-1][1], llm.sent[-1][1][-300:])
+    record(group, "the writer sees no row count for a whole result", "1. count\nn\n16282" in llm.sent[-1][1]
+           and "(1 row)" not in llm.sent[-1][1], llm.sent[-1][1][-300:])
     record(group, "the list is in the report", out.parts[0].lookups == [x["find"] for x in broad["lookups"]],
            str(out.parts[0].lookups))
     out, llm = await ask(good)
@@ -826,14 +826,13 @@ async def _flow(db: Database) -> None:
                        plan={"kind": "exact", "lookups": ["How many orders"]}, question="How many orders?")
     record(group, "a lookup given as plain text still works", out.parts[0].lookups == ["How many orders"]
            and out.status == "answered", f"{out.parts[0].lookups} {out.status}")
-    for reason, status in (("write_request", "refused"), ("not_in_database", "unanswerable")):
-        out, llm = await ask(good, plan={"answerable": False, "reason": reason, "kind": "exact", "lookups": []},
-                             question="Delete my oldest order")
-        record(group, f"the plan says {reason}: code answers {status}, the agent never runs",
-               out.status == status and llm.calls == 0 and out.metrics.llm_calls == 1 and not queries(out),
-               f"{out.status} {llm.calls} {out.metrics.llm_calls}")
-    out, _ = await ask(good, plan={"answerable": False, "reason": "none", **plan_of("q")})
-    record(group, "answerable false without a reason: the agent still runs", out.status == "answered", out.status)
+    out, llm = await ask(good, plan={"change_request": True, "kind": "exact", "lookups": []},
+                         question="Delete my oldest order")
+    record(group, "the plan says it is a change request: code refuses, the agent never runs",
+           out.status == "refused" and llm.calls == 0 and out.metrics.llm_calls == 1 and not queries(out),
+           f"{out.status} {llm.calls} {out.metrics.llm_calls}")
+    out, _ = await ask(good, plan={"change_request": False, **plan_of("q")})
+    record(group, "no change request: the agent runs", out.status == "answered", out.status)
     out, llm = await ask(good, plan={"lookups": []}, question="How many orders?")
     record(group, "no lookups planned: the question is the one lookup", out.parts[0].lookups == ["How many orders?"],
            str(out.parts[0].lookups))
@@ -900,7 +899,7 @@ async def _flow(db: Database) -> None:
            and [c.step for c in noted.metrics.calls] == ["plan", "write_query", "check_results", "write_answer"],
            str([c.step for c in noted.metrics.calls]))
     record(group, "code lists every row of a result of several rows, after the writer's sentence",
-           noted.answer.count("\n- ship via: ") == 3 and noted.answer.index("orders per shipper:") > 0
+           noted.answer.count("\n- ship via: ") == 3 and noted.answer.index("orders per shipper (3):") > 0
            and noted.parts[0].verdict == "approved", noted.answer[-300:])
 
     # a customer is told their code and the other tables from the start

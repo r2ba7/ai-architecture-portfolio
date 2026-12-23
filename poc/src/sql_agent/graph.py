@@ -337,7 +337,7 @@ async def write(state: State, runtime: Run, config: RunnableConfig) -> State:
     run = runtime.context
     writing = state.get("writing") or [
         SystemMessage(prompts.write_system(run.work, run.today)),
-        HumanMessage(prompts.write_task(run.question, [(a.purpose, render(a.result))
+        HumanMessage(prompts.write_task(run.question, [(a.purpose, render(a.result, count=False))
                                                        for a in latest_results(run.work)])),
     ]
     room = settings.CONTEXT_TOKENS - sum(estimate_tokens(m.text) for m in writing)
@@ -368,8 +368,7 @@ def result_lists(work: Workspace) -> str:
         shown = rows if len(rows) <= settings.MAX_LLM_ROWS else rows[:settings.LONG_RESULT_ROWS]
         total = a.result.total or len(rows)
         title = a.purpose.strip() or "Rows"
-        if len(shown) < total:
-            title += f" (the first {len(shown)} of {total})"
+        title += f" (the first {len(shown)} of {total})" if len(shown) < total else f" ({total})"
         lines = [f"{title}:"] + ["- " + ", ".join(f"{c.replace('_', ' ')}: {_plain(v)}" for c, v in zip(a.result.columns, row))
                                  for row in shown]
         blocks.append("\n".join(lines))

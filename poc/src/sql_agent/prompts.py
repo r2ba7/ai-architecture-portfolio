@@ -75,7 +75,7 @@ Each lookup has:
 - measure: what is counted or added up, and of which table's rows: "number of orders, over orders", "revenue, over order_details", "units sold, over order_details". Empty for a plain list.
 Write find and measure in the user's words. Never name a column, a value or a condition: the agent sees the columns and chooses them.
 
-answerable: can the question be answered by reading these tables? false only for a request to change, cancel, create or delete something (reason: write_request), or when no table's purpose holds what is asked (reason: not_in_database). Then the question is not passed on. Data the user may not see is answerable: the agent handles it.
+change_request: true only if the user asks to change, cancel, create or delete something. Then the question is not passed on. Every question that only asks to see or know something is false, also one about data that may not be in the tables: the agent sees the columns and decides.
 {data_rule}"""
 
 MORE_TABLES_TEXT = """A SQL agent is missing information. Choose the tables that hold it, and the ones needed to connect them with the tables already in use. Choose none if no table holds it. Call choose_tables once.
@@ -130,7 +130,6 @@ WRITE_TEXT = """You write the answer to a user's question from the results of da
 
 - Use only what the results show: every number and name in the answer must appear in them. Round money to 2 decimals.
 - Answer in one to three plain sentences. No SQL, no Markdown, no lists.
-- Each result starts with its number of rows in brackets, like (1 row). That is not a value: the values are in the rows below the column names.
 - Several results: give every result of one row in your sentences. Code adds every result of several rows below your answer, as a list with all its rows: don't list them yourself; one sentence may say what stands out in them.
 - A result that shows only its first rows: say how many rows there are in total and that the list has the first ones. No other totals.
 - {data_rule}"""

@@ -363,21 +363,24 @@ def repeated_hint(query: str, result: QueryResult) -> str:
 
 
 def render(result: QueryResult, max_rows: int = settings.MAX_LLM_ROWS,
-           max_cell: int = settings.MAX_LLM_CELL) -> str:
-    """Compact text table for the model. Of a long result only the first rows."""
+           max_cell: int = settings.MAX_LLM_CELL, count: bool = True) -> str:
+    """Compact text table for the model. Of a long result only the first rows. count=False: the number
+    of rows only if not all of them are shown (the writer took "(1 row)" for a value)."""
     if not result.rows:
         return "0 rows"
     shown = result.rows
     if len(shown) > max_rows:
         shown = shown[:min(max_rows, settings.LONG_RESULT_ROWS)]
-    count = f"{len(result.rows)} row{'s' if len(result.rows) != 1 else ''}"
+    rows = f"{len(result.rows)} row{'s' if len(result.rows) != 1 else ''}"
     if result.truncated and result.total is not None:
-        count = f"{result.total} rows in total, only the first {len(result.rows)} were fetched"
+        rows = f"{result.total} rows in total, only the first {len(result.rows)} were fetched"
     elif result.truncated:
-        count = f"More than {len(result.rows)} rows (cut off; use COUNT or SUM for totals)"
+        rows = f"More than {len(result.rows)} rows (cut off; use COUNT or SUM for totals)"
     if len(shown) < len(result.rows):
-        count += f", first {len(shown)} shown"
-    lines = [f"({count})", " | ".join(result.columns)]  # in brackets: never read as a value
+        rows += f", first {len(shown)} shown"
+    cut = result.truncated or len(shown) < len(result.rows)
+    lines = [f"({rows})"] if count or cut else []
+    lines += [" | ".join(result.columns)]
     lines += [" | ".join(_cell(v, max_cell) for v in row) for row in shown]
     return "\n".join(lines)
 
@@ -403,11 +406,8 @@ class LookupPlan(BaseModel):
 
 @tool
 def make_plan(
-    answerable: Annotated[bool, Field(description=(
-        "Can it be answered by reading these tables? false only for a request to change something, or "
-        "for information no table holds"))],
-    reason: Annotated[Literal["write_request", "not_in_database", "none"], Field(description=(
-        "Why it can't be answered; none if answerable"))],
+    change_request: Annotated[bool, Field(description=(
+        "true only if the user asks to change, cancel, create or delete something"))],
     kind: Annotated[Kind, Field(description=(
         "exact: asks for one certain fact, list or action. several: names two or more things to see, or is a "
         "numbered list. comparison: compares things. open: an overview, analysis, report, summary, "
