@@ -1,14 +1,15 @@
 """One reply from the answers to several questions.
 
     put_together    code numbers the sources throughout and puts each answer under its heading
-    Combiner        Qwen writes these answers as one text. Code compares it with them: every number
+    Combiner        Gemini (settings.COMBINE_PROVIDER) writes these answers as one text. Code compares it with them: every number
                     and source must still be there and none may be new. If anything is different, or
-                    Qwen doesn't answer, the user gets the version with headings.
+                    Gemini doesn't answer, the user gets the version with headings.
 """
 
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 
 from pydantic import BaseModel
 
@@ -77,7 +78,8 @@ def difference(reply: str, sections: list[Section]) -> str:
 
 class Combiner:
     def __init__(self, build_llm: Callable[..., GatewayChat]) -> None:
-        self._combine = LLMStep("combine", COMBINE, build_llm, settings.COMBINE_MAX_TOKENS)
+        self._combine = LLMStep("combine", COMBINE, partial(build_llm, provider=settings.COMBINE_PROVIDER),
+                                settings.COMBINE_MAX_TOKENS)
 
     async def __call__(self, message: str, sections: list[Section]) -> str:
         plain = with_headings(sections)

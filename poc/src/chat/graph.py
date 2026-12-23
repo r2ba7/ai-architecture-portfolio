@@ -15,7 +15,8 @@
     answer_parts                       one after the other: they share one GPU
       |
       |--(one part)--> END
-    combine --> END                    one reply from several, see combine.py
+    combine --> END                    Gemini writes the answers as one reply (combine.py); if code
+                                       finds a number or source lost or added, each answer under its heading
 
 Each part runs in a graph of its own:
 
@@ -119,7 +120,8 @@ def _merge(topics: list[Part]) -> Part:
 
 
 def llm_builder(http: httpx.AsyncClient) -> BuildLLM:
-    def build_llm(max_tokens: int, temperature: float) -> GatewayChat:
+    def build_llm(max_tokens: int, temperature: float, provider: str | None = None) -> GatewayChat:
+        """provider: the one gateway provider for this step; None = Qwen, else the fallback."""
         return GatewayChat(
             base_url=f"{settings.GATEWAY_URL}/v1",
             api_key="not-needed",  # the gateway is local and holds the real keys
@@ -132,6 +134,7 @@ def llm_builder(http: httpx.AsyncClient) -> BuildLLM:
             # Qwen's thinking phase is off: it used up every token on these questions. Each step
             # has a short reasoning field of its own instead.
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            default_headers={"X-LLM-Provider": provider} if provider else None,
         )
 
     return build_llm

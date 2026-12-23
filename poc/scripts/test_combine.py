@@ -1,4 +1,4 @@
-"""Does Qwen put several answers into one reply without losing or adding anything?
+"""Does the combine model put several answers into one reply without losing or adding anything?
 
 evals/combine.jsonl has checked answers to several questions each, from the documents, the database,
 the memory, also ones that say something isn't known or allowed. A case is right if
@@ -6,7 +6,7 @@ the code accepted Qwen's text (combine.difference) and every name is still in it
 code rejects does no harm: the user then gets the answers under their headings.
 
 Needs the LLM Gateway and the prompt tracking service.
-Run:  uv run python scripts/test_combine.py [--show]
+Run:  uv run python scripts/test_combine.py [--show] [--limit N] [--model qwen|gemini]
 """
 
 import argparse
@@ -23,9 +23,24 @@ from chat import combine, settings
 from chat.combine import COMBINE, Section, difference, with_headings
 from chat.graph import llm_builder
 from chat.llm_step import LLMStep
+from functools import partial
 from prompt_tracking.client import save_test_run
 
 DATA = load("combine")
+PROVIDERS = {"gemini": "openrouter", "qwen": "qwen"}  # --model: the gateway provider
+
+
+def spread(rows: list[dict], limit: int) -> list[dict]:
+    """About the same share of every kind, in file order, `limit` cases in all."""
+    kinds = Counter(r["kind"] for r in rows)
+    share = {k: round(limit * n / len(rows)) for k, n in kinds.items()}
+    taken: Counter = Counter()
+    picked = []
+    for r in rows:
+        if taken[r["kind"]] < share[r["kind"]]:
+            taken[r["kind"]] += 1
+            picked.append(r)
+    return picked
 
 
 def check_the_check() -> list[str]:
@@ -47,6 +62,9 @@ def check_the_check() -> list[str]:
 async def main() -> bool:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--show", action="store_true", help="print every reply, to read them")
+    parser.add_argument("--model", choices=list(PROVIDERS), default="gemini",
+                        help="the gateway provider to use; the chat uses gemini (settings.COMBINE_PROVIDER)")
+    parser.add_argument("--limit", type=int, help="only about this many cases, the same share of every kind")
     args = parser.parse_args()
 
     if wrong := check_the_check():
@@ -54,13 +72,15 @@ async def main() -> bool:
         return False
     print("The code check: all known cases right")
 
-    total, failures, seconds = len(DATA.rows), [], []
+    rows = spread(DATA.rows, args.limit) if args.limit else DATA.rows
+    total, failures, seconds = len(rows), [], []
     asked, right = Counter(), Counter()
     rejected = names_lost = 0
     progress = Progress("Combining answers", total)
     async with httpx.AsyncClient(timeout=120) as http:
-        step = LLMStep("combine", COMBINE, llm_builder(http), settings.COMBINE_MAX_TOKENS)
-        for row in DATA.rows:
+        step = LLMStep("combine", COMBINE, partial(llm_builder(http), provider=PROVIDERS[args.model]),
+                       settings.COMBINE_MAX_TOKENS)
+        for row in rows:
             progress.step(row["message"], len(failures))
             asked[row["kind"]] += 1
             sections = [Section(a["question"], a["question"], a["answer"]) for a in row["answers"]]
@@ -86,7 +106,7 @@ async def main() -> bool:
     for kind, n in asked.items():
         print(f"   {right[kind]}/{n} {kind}")
     print("\n".join(failures))
-    save_test_run("combine", "qwen", [COMBINE], {
+    save_test_run("combine", args.model, [COMBINE], {
         "right": ok, "total": total, "score": ok / total, "rejected": rejected,
         "names_lost": names_lost, "median_s": median, "max_s": max(seconds)},
         misses=[f.strip() for f in failures], questions=[DATA])

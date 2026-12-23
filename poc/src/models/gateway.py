@@ -82,15 +82,20 @@ class Gateway:
                 log.exception("Health check round failed")  # never let the loop die
             await asyncio.sleep(settings.GATEWAY_HEALTH_INTERVAL_S)
 
-    async def call(self, payload: dict[str, Any]) -> Response:
+    async def call(self, payload: dict[str, Any], only: str | None = None) -> Response:
         """Send the request to the first healthy provider; on failure, try the next one.
+        only: the name of the one provider to try, for a step that has its own model.
 
         With "stream": true the provider's events are passed on as they arrive. Once the first
         one is out there is no way back, so a provider can only be replaced before that.
         """
+        if only and only not in {p.name for p in self.providers}:
+            raise HTTPException(400, f"No provider called {only}")
         errors: dict[str, str] = {}
         too_long = False  # for the local model's context window
         for p in self.providers:
+            if only and p.name != only:
+                continue
             if not p.healthy:
                 continue
             body = {**payload, "model": p.model}

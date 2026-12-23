@@ -98,4 +98,7 @@ ANSWER_MAX_TOKENS = int(os.getenv("ANSWER_MAX_TOKENS", "900"))  # answer with it
 # Several answers in one reply (combine.py). Longer ones stay under their headings: writing them all
 # again would take long.
 COMBINE_MAX_CHARS = int(os.getenv("COMBINE_MAX_CHARS", "3000"))
+# The gateway provider that writes them: Gemini on OpenRouter (50/50 on the combine test, Qwen 44/50:
+# it copied "no answer" without saying for which question).
+COMBINE_PROVIDER = os.getenv("COMBINE_PROVIDER", "openrouter")
 COMBINE_MAX_TOKENS = int(os.getenv("COMBINE_MAX_TOKENS", "1200"))

@@ -2,6 +2,7 @@
 
 POST /v1/chat/completions (OpenAI-compatible, so LangChain / LangGraph can use it as a
 normal ChatOpenAI endpoint, streaming included):  Qwen (llama-server) -> OpenRouter
+    A request with the header X-LLM-Provider: openrouter goes to OpenRouter only (the combine step).
 
 POST /v1/tokens/part  how many tokens of a prompt belong to one part of it, e.g. the memory.
 
@@ -35,7 +36,8 @@ measure(app)
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request) -> Response:
-    return await gateway.call(await request.json())
+    """The X-LLM-Provider header names the one provider to use, for a step with its own model."""
+    return await gateway.call(await request.json(), only=request.headers.get("x-llm-provider"))
 
 
 class PartIn(BaseModel):
