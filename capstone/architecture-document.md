@@ -1,4 +1,4 @@
-# Musa3id, an Operations Assistant: Architecture Document
+# Musa3id: Operations Assistant
 
 **Domain:** Internal Operations Assistant. It answers policy questions from company documents and looks up orders, read-only. **Users:** Admin, Employee, Customer.
 
