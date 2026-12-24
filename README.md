@@ -29,14 +29,77 @@ An assistant that answers policy questions from company documents and looks up o
 
 ## Run it
 
-You need Windows, Python 3.12 with `uv`, Node.js, PostgreSQL and llama.cpp. An NVIDIA GPU with 6 GB is strongly recommended. After the one-time setup in [poc/README.md, section 4.13](poc/README.md#413-running-it):
+You need Windows, Python 3.12 with [`uv`](https://docs.astral.sh/uv/), Node.js, PostgreSQL, and llama.cpp (`llama-server` on the PATH) with the model file `Qwen3.5-4B-Q4_K_M.gguf`. An NVIDIA GPU with 6 GB is strongly recommended.
+
+### 1. Set up, once
+
+Create `.env` in the root of the repo:
 
 ```
-cd poc
+PG_SUPERUSER_PASSWORD=<your PostgreSQL password>
+JWT_SECRET=<a long random text>
+QWEN_GGUF_PATH=<path of the model file>
+```
+
+`OPENROUTER_API_KEY` (the backup model) and the `LANGFUSE_...` keys (traces) are optional, see [poc/README.md, section 4.13](poc/README.md#413-running-it).
+
+Install the packages of the page and create the databases:
+
+```
+cd poc/src/frontend
+npm install
+cd ../..
+uv run python scripts/setup_db.py
+uv run python scripts/setup_documents_db.py
+uv run python scripts/setup_memory_db.py
+uv run python scripts/setup_sql_agent_role.py
+uv run python scripts/setup_monitoring_db.py
+uv run python scripts/install_monitoring.py
+```
+
+The last one downloads Grafana, Prometheus, Loki and Alloy (about 780 MB). Without it, everything else still runs.
+
+Start everything, and leave this terminal open:
+
+```
 uv run python scripts/start_all.py
 ```
 
-Then open http://localhost:5173. The demo accounts are `admin`, `employee`, and one per customer, such as `ALFKI`.
+Then load the company documents, once, from `poc/` in a second terminal:
+
+```
+uv run python scripts/seed_documents.py
+```
+
+### 2. Run the demo cases
+
+With everything started (`uv run python scripts/start_all.py`), from `poc/` in a second terminal:
+
+```
+uv run python evals/scripts/demo_cases.py
+```
+
+It asks 9 questions as a customer and as an employee: orders, documents, both in one message, follow-ups, charts and one prompt injection. For each it prints the answer, its sources and whether the answer is right. The questions are in [demo_cases.jsonl](poc/evals/questions/demo/demo_cases.jsonl). They are examples, not a score: the measured results are in [capstone/metrics.md](capstone/metrics.md).
+
+### 3. Run the backend
+
+`start_all.py` already starts it. On its own, from `poc/`:
+
+```
+uv run poc
+```
+
+It answers on http://localhost:8000. To answer questions it also needs the other services, listed with their commands in [poc/README.md, section 4.13](poc/README.md#413-running-it).
+
+### 4. Run the frontend
+
+`start_all.py` already starts it. On its own, from `poc/src/frontend/`:
+
+```
+npm run dev
+```
+
+Then open http://localhost:5173. The demo accounts are `admin`, `employee`, and one per customer, such as `ALFKI`; the password of all of them is `password`.
 
 ## Earlier assignments
 
