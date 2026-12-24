@@ -223,6 +223,11 @@ export type MemoryShown = {
   turns: MemoryTurn[] // every turn after it, oldest first
 }
 
+/** A conversation in the history. */
+export type PastConversation = { conversation_id: string; title: string } // the start of the first message
+
+export type PastTurn = { turn: number; message: string; answer: string }
+
 /** Where an answer was saved. */
 export type Saved = {
   conversation_id: string | null // what to continue with; null if a new one couldn't be saved
@@ -296,6 +301,8 @@ export const api = {
   chat: streamChat,
 
   conversations: {
+    list: () => request<PastConversation[]>('/api/conversations'),
+    read: (id: string) => request<PastTurn[]>(`/api/conversations/${id}`),
     /** It can't be continued afterwards. */
     end: (id: string) => request<void>(`/api/conversations/${id}/end`, { method: 'POST' }),
     /** For a page that is being closed: the browser still sends it. */

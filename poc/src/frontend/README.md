@@ -7,6 +7,7 @@ The web page of Musa3id: React, TypeScript and Vite. It talks only to the Backen
 | `src/App.tsx` | Sign-in, chat, progress while an answer is made, sources |
 | `src/Feedback.tsx` | Thumbs per answer, rating per conversation |
 | `src/Chart.tsx` | Charts of query results |
+| `src/History.tsx` | The user's own earlier conversations, to read only |
 | `src/DebugPanel.tsx` | Details of each step, for everyone unless `IS_HIDDEN` is set in the Backend |
 | `src/Documents.tsx` | Upload, review and delete documents, for admins |
 | `src/api.ts` | All calls to the Backend |

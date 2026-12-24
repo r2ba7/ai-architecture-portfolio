@@ -73,6 +73,18 @@ function Params({ step, llm, prompt }: { step: StepDetail; llm: LLMInfo | null; 
   )
 }
 
+/** The line of an entry that opens: name, prompt ID or kind, and time to the right. */
+function EntryLine({ name, id, time, error }: { name: string; id: string; time: string; error: string | null }) {
+  return (
+    <summary className="entry-line">
+      <span className="entry-name">{name}</span>{' '}
+      <span className="entry-id">{id}</span>{' '}
+      <span className="entry-time">{time}</span>
+      {error && <span className="entry-error">error: {error}</span>}
+    </summary>
+  )
+}
+
 /** Every LLM call of the message: the messages it was sent and its settings. */
 function PromptTab({ steps }: { steps: StepDetail[] }) {
   const calls = byStart(steps).filter((s) => s.llm || s.prompt)
@@ -82,10 +94,7 @@ function PromptTab({ steps }: { steps: StepDetail[] }) {
       {calls.map((s, i) => (
         <li key={i} className={s.error ? 'turned-down' : ''}>
           <details>
-            <summary>
-              {s.name} · {s.llm?.prompt_id ?? s.kind} · {seconds(s.duration_ms)}
-              {s.error && ` · error: ${s.error}`}
-            </summary>
+            <EntryLine name={s.name} id={s.llm?.prompt_id ?? s.kind} time={seconds(s.duration_ms)} error={s.error} />
             <Params step={s} llm={s.llm} prompt={s.prompt} />
             {s.prompt ? (
               <>
@@ -185,10 +194,8 @@ function StepsTab({ steps }: { steps: StepDetail[] }) {
         {byStart(steps).map((s, i) => (
           <li key={i} className={s.error ? 'turned-down' : ''}>
             <details>
-              <summary>
-                {s.kind} · {s.name} · at {seconds(s.started_ms)} · {seconds(s.duration_ms)}
-                {s.error && ` · error: ${s.error}`}
-              </summary>
+              <EntryLine name={s.name} id={s.kind} error={s.error}
+                time={`at ${seconds(s.started_ms)} · ${seconds(s.duration_ms)}`} />
               <strong>Input</strong>
               <div className="passage">{shown(s.input)}</div>
               <strong>Output</strong>
@@ -249,34 +256,39 @@ function ToolsTab({ steps }: { steps: StepDetail[] }) {
   )
 }
 
-/** Beside the chat: what went into the answer to one message. Filled while it works. */
-export function DebugPanel({ question, steps, memory, onClose }: {
-  question: string
+/** In the side panel: what went into the answer to one message. Filled while it works. */
+export function DebugView({ question, steps, memory, answered }: {
+  question?: string // none before the first question
   steps: StepDetail[]
   memory?: MemoryShown
-  onClose: () => void
+  answered: boolean // the answer has text
 }) {
   const [tab, setTab] = useState<Tab>('prompt')
+  let empty = ''
+  if (question === undefined) empty = 'Ask a question to see how its answer was made.'
+  // The server can hide the details.
+  else if (answered && !steps.length && !memory) empty = 'No details for this answer.'
   return (
-    <aside className="debug-panel" aria-label="Debug panel">
-      <div className="panel-head">
-        <strong title={question}>Debug: {question}</strong>
-        <button type="button" className="link" onClick={onClose}>Close</button>
-      </div>
-      <div className="panel-tabs" role="tablist">
-        {TABS.map((t) => (
-          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
-            className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </div>
-      <div className="panel-body sources" role="tabpanel">
-        {tab === 'prompt' && <PromptTab steps={steps} />}
-        {tab === 'memory' && <MemoryTab memory={memory} steps={steps} />}
-        {tab === 'steps' && <StepsTab steps={steps} />}
-        {tab === 'tools' && <ToolsTab steps={steps} />}
-      </div>
-    </aside>
+    <>
+      {empty ? <p className="panel-empty muted">{empty}</p> : (
+        <>
+          <div className="panel-question muted" title={question}>{question}</div>
+          <div className="panel-tabs" role="tablist">
+            {TABS.map((t) => (
+              <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
+                className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <div className="panel-body sources" role="tabpanel">
+            {tab === 'prompt' && <PromptTab steps={steps} />}
+            {tab === 'memory' && <MemoryTab memory={memory} steps={steps} />}
+            {tab === 'steps' && <StepsTab steps={steps} />}
+            {tab === 'tools' && <ToolsTab steps={steps} />}
+          </div>
+        </>
+      )}
+    </>
   )
 }

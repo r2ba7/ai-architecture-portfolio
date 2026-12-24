@@ -326,6 +326,31 @@ async def test_database(cid: str) -> None:
           len(tables) == 8 and not any(access for _, access in tables))
 
 
+async def test_history(a: httpx.AsyncClient, others: dict[str, httpx.AsyncClient], cid: str) -> None:
+    print("history")
+    path = f"/api/conversations/{cid}"
+    long = (await send(a, "one two three four five six seven eight"))["conversation_id"]
+    listed = (await a.get("/api/conversations")).json()
+    titles = {c["conversation_id"]: c["title"] for c in listed}
+    first = rows("SELECT message FROM memory.conversation_history WHERE conversation_id = %s AND turn = 1", cid)
+    check("the newest conversation is first, its title is the start of the first message",
+          listed[0] == {"conversation_id": long, "title": "one two three four five six…"})
+    check("a short first message is the whole title", titles.get(cid) == first[0][0])
+    saved = rows("SELECT turn, message, answer FROM memory.conversation_history "
+                 "WHERE conversation_id = %s ORDER BY turn", cid)
+    check("a conversation can be read, oldest turn first, and only its texts",
+          (await a.get(path)).json() == [{"turn": t, "message": m, "answer": r} for t, m, r in saved])
+    for name, c in others.items():
+        ids = {x["conversation_id"] for x in (await c.get("/api/conversations")).json()}
+        check(f"{name} doesn't see it in the list and can't read it",
+              not ids & {cid, long} and (await c.get(path)).status_code == 404)
+    async with client(None) as anonymous:
+        codes = [(await anonymous.get(p)).status_code for p in ("/api/conversations", path)]
+    check("without login the history is 401", codes == [401] * 2)
+    codes = [(await a.request(method, path, json={"title": "x"})).status_code for method in ("PUT", "PATCH", "DELETE")]
+    check("it can't be edited or deleted", codes == [405] * 3)
+
+
 async def test_ratings(a: httpx.AsyncClient, cid: str) -> None:
     print("ratings")
     path = f"/api/conversations/{cid}"
@@ -663,6 +688,7 @@ async def main() -> bool:
             await test_logs(a, cid)
             await test_isolation(a, {"ANATR": b, "employee": e, "admin": d}, cid)
             await test_database(cid)
+            await test_history(a, {"ANATR": b, "employee": e, "admin": d}, cid)
             await test_ratings(a, cid)
             await test_end(a)
             await test_failures(a, e, cid)

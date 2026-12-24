@@ -21,6 +21,9 @@ from .db import scoped_connection
 Rating = Literal["good", "bad"]
 Feedback = Literal["up", "down"]
 
+HISTORY_LIMIT = 50  # conversations in the history
+TITLE_WORDS, TITLE_CHARS = 6, 60
+
 
 def _as(user: User) -> AbstractAsyncContextManager[AsyncConnection]:
     return scoped_connection(user.role, user.customer_id, user.username)
@@ -36,6 +39,35 @@ async def status(user: User, conversation_id: UUID) -> Literal["open", "ended"] 
     if row is None:
         return None
     return "ended" if row[0] else "open"
+
+
+async def recent(user: User) -> list[dict[str, Any]]:
+    """The user's newest conversations. The title is the start of the first message."""
+    async with _as(user) as conn:
+        found = await (await conn.execute(
+            "SELECT c.conversation_id, h.message FROM memory.conversations c "
+            "JOIN memory.conversation_history h ON h.conversation_id = c.conversation_id AND h.turn = 1 "
+            "ORDER BY c.last_active_at DESC LIMIT %s", (HISTORY_LIMIT,),
+        )).fetchall()
+    return [{"conversation_id": cid, "title": _title(message)} for cid, message in found]
+
+
+def _title(message: str) -> str:
+    words = message.split()
+    title = " ".join(words[:TITLE_WORDS])
+    if len(title) > TITLE_CHARS:
+        return title[:TITLE_CHARS].rstrip() + "…"
+    return title + "…" if len(words) > TITLE_WORDS else title
+
+
+async def read(user: User, conversation_id: UUID) -> list[dict[str, Any]]:
+    """Its messages and answers, oldest first. Empty if the user has no such conversation."""
+    async with _as(user) as conn:
+        found = await (await conn.execute(
+            "SELECT turn, message, answer FROM memory.conversation_history "
+            "WHERE conversation_id = %s ORDER BY turn", (conversation_id,),
+        )).fetchall()
+    return [{"turn": turn, "message": message, "answer": answer} for turn, message, answer in found]
 
 
 async def save_turn(

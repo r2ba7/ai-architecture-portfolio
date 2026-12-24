@@ -366,6 +366,7 @@ The Backend saves every finished turn, including refused, blocked and failed one
 | `logs.retrieved_passages` | passage found | rank at each search stage, became a source or not, cited or not |
 | `logs.judgements` | judged turn | rationale, good or bad, model, prompt version |
 
+- **Conversation history:** the side panel lists the user's own newest 50 conversations by the start of their first message. One can be opened to read it, not to edit or continue it.
 - **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, bad, or skip) when the user ends it with "New conversation" or "Log out".
 - **End of a conversation:** when the user starts a new one, logs out or closes the page. It stays stored, but can't be reopened.
 - **Memory:** the input agent always gets the latest 3 turns word for word and the facts the user told us (at most 20). Once the turns before those pass about 1,000 tokens, they are compacted into a summary of questions with their answers.
@@ -382,7 +383,7 @@ How to read the numbers:
 - Time to first token is per LLM call. The user sees an answer only once it is checked, so what they wait is the total time.
 - Memory and reasoning tokens are counted with Qwen's own tokenizer, because llama.cpp doesn't report them.
 
-`scripts/setup_memory_db.py` creates the tables, and `evals/scripts/test_conversations.py` tests the bookkeeping with a fake LLM (107 checks). `evals/scripts/test_memory.py` tests the memory with the real models. On 2026-12-24 it got 29 of 39 right. The 10 misses: 2 lists of facts (a plan and a currency weren't kept), 3 summaries and 5 answers in a new conversation. Some of those follow from the first two; in others the input agent asked the documents or the database instead of the memory. The answers inside a running conversation were measured with an earlier memory design: 92 of 101 right, and 100 of 101 claims about who the user is.
+`scripts/setup_memory_db.py` creates the tables, and `evals/scripts/test_conversations.py` tests the bookkeeping with a fake LLM (115 checks). `evals/scripts/test_memory.py` tests the memory with the real models. On 2026-12-24 it got 29 of 39 right. The 10 misses: 2 lists of facts (a plan and a currency weren't kept), 3 summaries and 5 answers in a new conversation. Some of those follow from the first two; in others the input agent asked the documents or the database instead of the memory. The answers inside a running conversation were measured with an earlier memory design: 92 of 101 right, and 100 of 101 claims about who the user is.
 
 The LLM calls that run outside a turn, for summaries and document descriptions, are in `logs.background_calls`.
 

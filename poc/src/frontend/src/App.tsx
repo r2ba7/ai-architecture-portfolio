@@ -3,9 +3,10 @@ import type { FormEvent } from 'react'
 import { api } from './api'
 import type { ChatSource, DatabasePart, DatabaseQuery, MemoryShown, PlotData, Step, StepDetail, User } from './api'
 import { Chart } from './Chart'
-import { DebugPanel } from './DebugPanel'
+import { DebugView } from './DebugPanel'
 import { DocumentsPanel } from './Documents'
 import { RateConversation, Thumbs } from './Feedback'
+import { History } from './History'
 import './App.css'
 
 type Theme = 'dark' | 'light'
@@ -34,6 +35,56 @@ function ThemeToggle() {
         </svg>
       )}
     </button>
+  )
+}
+
+/** The username: pressing it opens a menu with "Log out". */
+function UserMenu({ username, onLogout }: { username: string; onLogout: () => void }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  // A click elsewhere or Escape closes it.
+  useEffect(() => {
+    if (!open) return
+    const onClick = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onClick)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className="user-menu" ref={ref}>
+      <button type="button" className="header-btn secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {username}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+          strokeLinejoin="round" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+      {open && (
+        <div className="user-menu-list">
+          <button type="button" onClick={() => { setOpen(false); onLogout() }}>Log out</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Always at the far left: the three-bar button opens and closes the side panel. */
+function SideStrip({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <div className="side-strip">
+      <button type="button" className="strip-btn" onClick={onToggle} aria-label="Side panel"
+        aria-expanded={open} title={open ? 'Close side panel' : 'Open side panel'}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+    </div>
   )
 }
 
@@ -226,7 +277,9 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
-  const [debugFor, setDebugFor] = useState<number | null>(null) // the answer shown in the debug panel
+  const [view, setView] = useState<'debug' | 'history'>('debug') // what the side panel shows
+  // The answer shown in the side panel's debug view. null: panel closed, -1: opened before the first question.
+  const [debugFor, setDebugFor] = useState<number | null>(null)
   const [conversationId, setConversationId] = useState<string | null>(null) // null: not started
   const [ending, setEnding] = useState<'new' | 'logout' | null>(null) // the rating is asked first
   const turns = messages.filter((m) => m.from === 'user').length
@@ -308,8 +361,25 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
   }
 
   const debugged = debugFor !== null ? messages[debugFor] : undefined
+  const debugShown = view === 'debug' ? debugFor : null
   return (
     <div className="chat-row">
+      <SideStrip open={debugFor !== null}
+        onToggle={() => setDebugFor(debugFor === null ? messages.length - 1 : null)} />
+      {debugFor !== null && (
+        <aside className="debug-panel" aria-label="Side panel">
+          <div className="panel-head">
+            <button type="button" aria-pressed={view === 'debug'} onClick={() => setView('debug')}>Debug</button>
+            <button type="button" aria-pressed={view === 'history'} onClick={() => setView('history')}>
+              Conversation History
+            </button>
+          </div>
+          {view === 'history' ? <History current={conversationId} /> : (
+            <DebugView question={messages[debugFor - 1]?.text} steps={debugged?.details ?? []}
+              memory={debugged?.memory} answered={!!debugged?.text} />
+          )}
+        </aside>
+      )}
       <div className="chat">
         <header>
           <strong>Musa3id</strong>
@@ -324,10 +394,7 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
                 Documents
               </button>
             )}
-            <span className="muted">
-              {user.username} · {user.role}
-              <button className="link" onClick={() => leave('logout')}>Log out</button>
-            </span>
+            <UserMenu username={user.username} onLogout={() => leave('logout')} />
             <ThemeToggle />
           </div>
         </header>
@@ -335,11 +402,11 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
           {messages.length === 0 && <div className="center muted">Ask a question to start.</div>}
           {messages.map((m, i) => (
             <div key={i} className={`bubble ${m.from}`}>
-              {m.text || <Progress steps={m.steps ?? []} />}
+              {m.text ? <div className="bubble-text">{m.text}</div> : <Progress steps={m.steps ?? []} />}
               {(!!m.details?.length || !!m.memory) && (
-                <button type="button" className={`link debug-toggle${debugFor === i ? ' active' : ''}`}
-                  onClick={() => setDebugFor(debugFor === i ? null : i)}>
-                  {debugFor === i ? 'Hide debug' : 'Debug'}
+                <button type="button" className={`link debug-toggle${debugShown === i ? ' active' : ''}`}
+                  onClick={() => { setView('debug'); setDebugFor(debugShown === i ? null : i) }}>
+                  {debugShown === i ? 'Hide debug' : 'Debug'}
                 </button>
               )}
               {m.plots?.map((p, k) => <Chart key={k} plot={p} />)}
@@ -360,10 +427,6 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
         )}
         {showDocs && <DocumentsPanel onClose={() => setShowDocs(false)} />}
       </div>
-      {debugFor !== null && debugged && (
-        <DebugPanel question={messages[debugFor - 1]?.text ?? ''} steps={debugged.details ?? []}
-          memory={debugged.memory} onClose={() => setDebugFor(null)} />
-      )}
     </div>
   )
 }
