@@ -16,7 +16,7 @@ Domain: **Operations Assistant**: policy Q&A over company documents, plus read-o
 | Architecture document | Written, with the values of the final runs |
 | Final test runs | Done: 100 questions per component, 40 messages for the whole system |
 | Slides, PDF of the document | Done |
-| Demo video | To do |
+| Demo video | Done: [Google Drive](https://drive.google.com/drive/folders/15kXTCv6z2HyjtaqF1W9R6Gotgml2VVUA?usp=sharing) |
 
 ## 1. Data sources
 

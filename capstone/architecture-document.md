@@ -365,4 +365,4 @@ The current agents stay read-only. Even a fully manipulated model could then pro
 - Working system and how to run it: [poc/README.md](../poc/README.md)
 - Design history and measurements: [capstone/README.md](README.md)
 - All scores: [metrics.md](metrics.md)
-- Demo video: **[link to be added]**
+- Demo video: [Google Drive](https://drive.google.com/drive/folders/15kXTCv6z2HyjtaqF1W9R6Gotgml2VVUA?usp=sharing)

@@ -25,7 +25,7 @@ An assistant that answers policy questions from company documents and looks up o
 | Design history and measurements | [capstone/README.md](capstone/README.md) |
 | Working system: details and setup | [poc/README.md](poc/README.md) |
 | Test sets | [poc/evals/](poc/evals/) |
-| Demo video | **To be added** |
+| Demo video | [Google Drive](https://drive.google.com/drive/folders/15kXTCv6z2HyjtaqF1W9R6Gotgml2VVUA?usp=sharing) |
 
 ## Run it
 
