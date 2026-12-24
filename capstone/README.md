@@ -2,7 +2,7 @@
 
 What was designed, built and measured, and why. The [architecture document](architecture-document.md) is the summary, with [supplementary materials](supplementary-materials.md); the details of each part are in [poc/README.md](../poc/README.md); all scores are in [metrics.md](metrics.md).
 
-Domain: **Internal Operations Assistant**: policy Q&A over company documents, plus read-only order lookups in the Northwind database. Three actors: Admin, Employee, Customer.
+Domain: **Operations Assistant**: policy Q&A over company documents, plus read-only order lookups in the Northwind database. Three actors: Admin, Employee, Customer.
 
 ## Status
 

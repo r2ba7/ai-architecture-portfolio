@@ -51,7 +51,7 @@ All three actors use the same backend.
 
 ### 1.6 LLM providers
 
-1. **Primary: self-hosted Qwen**, running on our own instances in a cloud environment (e.g. Google Cloud).
+1. **Primary: self-hosted Qwen**, running on our own hardware: in this PoC, the GPU of one laptop.
 2. **Fallback: OpenRouter API** (cloud), using a Gemini model, when Qwen fails or is unavailable.
 
 ### 1.7 Deployment
@@ -134,7 +134,7 @@ A re-uploaded document is listed again as soon as its new version starts.
 
 - **Object storage** (local folder `poc/storage/`, behind a put/get/exists/delete interface, so it can be swapped for S3/MinIO): `documents/{document_id}/v{n}/original.pdf`, `parsed.json` and `chunks.json`. `chunks.json` holds the section tree (parent nodes with their child ids and full text) and every chunk's text, heading path, pages, position and hash.
 - **Vector DB** holds only vectors + IDs + filter metadata: the node's id, `document_id`, `version`, `audience`, `node_type`. No text. A match is resolved by its id in storage.
-- **Vector DB choice: Qdrant**, the real server (Windows binary from Qdrant's GitHub releases) as its own process on port 6333, cosine distance, 768 dims. Two collections: `doc_chunks` (one point per searchable node, see 4.7) and `doc_descriptions` (one point per document version, for routing questions to documents).
+- **Vector DB choice: Qdrant**, the real server (Windows binary from Qdrant's GitHub releases) as its own process on port 6333, cosine distance, 768 dims. Five collections: `doc_chunks` (one point per searchable node, see 4.7), `doc_descriptions` (one point per document version, for routing questions to documents), `conversation_summaries` (memory), `answered_questions` (similar earlier questions) and `test_questions` (to notice drift).
 
 ### 4.4 Parsing
 
@@ -418,7 +418,7 @@ A score only means something together with the exact prompt and data it was meas
 
 | Data | What a version holds | When a change is recorded |
 |---|---|---|
-| Test questions, `evals/<name>.jsonl` | every question with its expected result | when the service starts, and with every score |
+| Test questions, `evals/questions/<area>/<name>.jsonl` | every question with its expected result | when the service starts, and with every score |
 | `documents-in-use` | ID, version, file fingerprint, audience and description of each document; the PDFs of all versions stay in the object storage | also right after a document is ingested or deleted |
 | `northwind-database` | rows and a fingerprint per table, columns, descriptions and row-level security rules; not the rows themselves | also right after a setup script |
 
@@ -525,7 +525,7 @@ Everything for the evaluation is in `evals/`:
 | `questions/` | the test questions with their expected results, one folder per area |
 | `gates/` | the release gates, and the cases of the final runs |
 | `scripts/` | the tests, the judges of the two agents, the metrics matrix and the release gate |
-| `results/` | every saved run with all its steps |
+| `results/` | the final runs of the components, the whole system and the judges of the two agents, with all steps. The memory test is only in MLflow, the user judge's verdicts only in PostgreSQL |
 | `sources/` | raw question lists and earlier versions |
 
 The cases of the final runs are in `evals/gates/final_samples.json`: 100 per component, 40 messages for the whole system. Every case is saved with all its steps in `evals/results/` and attached to its run in MLflow.

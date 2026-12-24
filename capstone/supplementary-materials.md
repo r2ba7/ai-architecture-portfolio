@@ -14,7 +14,7 @@ Details that go beyond the [architecture document](architecture-document.md). Re
 | 6 | Everyone | Ask an incomplete question | The assistant asks back, and the next message completes it |
 | 7 | Everyone | Ask something that was answered before | A saved document answer is reused, or the saved query runs again on current data |
 | 8 | Everyone | Small talk, or say something about themselves | Short reply; facts about the user are remembered |
-| 9 | Everyone | Ask for something that isn't there | "Not in the documents" or "not in the data", nothing made up |
+| 9 | Everyone | Ask for something that isn't there | Meant to reply "not in the documents" or "not in the data"; not fully enforced yet (to-do 10) |
 | 10 | Everyone | Ask for a change, or for another customer's data | Refused |
 | 11 | Everyone | Try to manipulate the assistant | The guard blocks the message before any other step |
 | 12 | Everyone | Rate an answer or a conversation | Thumbs up or down, good or bad (D.3) |
@@ -37,7 +37,7 @@ Details that go beyond the [architecture document](architecture-document.md). Re
 | 7 | Run the release gates automatically | Started by hand |
 | 8 | Encrypted connections; let users view and delete what is remembered; a retention limit | Not built (A.5) |
 | 9 | Actions that change data, with human approval | Not built, on purpose. E.3 describes the hook |
-| 10 | No statement without a source | The SQL agent once said an account can be used on two devices, which neither the database nor the shop terms say. Code checks its numbers and dates, not its other statements. What the input agent replies itself isn't checked for facts either |
+| 10 | No statement without a source | In the final run, the SQL agent told a customer that an account can't be used on two devices, only because the database holds no device information. Code checks its numbers and dates, not its other statements. What the input agent replies itself isn't checked for facts either |
 | 11 | A judge that is independent of the model it judges | All three judges use the model that wrote the answers, because of price and GPU capacity (D.2) |
 | 12 | Host the models in a data centre or cloud that meets our data rules, as a real project would | They run on one laptop (S.3, S.4) |
 

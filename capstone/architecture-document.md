@@ -1,6 +1,6 @@
 # Musa3id: Operations Assistant
 
-**Domain:** Internal Operations Assistant. It answers policy questions from company documents and looks up orders, read-only. **Users:** Admin, Employee, Customer.
+**Domain:** Operations Assistant. It answers policy questions from company documents and looks up orders, read-only. **Users:** Admin, Employee, Customer.
 
 > Scores and times are from the final test runs of 2026-12-23 and 24. Numbers used to explain a decision, a safeguard or a limit are from earlier tests during development, and so is the memory test. The full table is in [metrics.md](metrics.md). Use cases, the to-do list, limitations and the what-if scenario are in the [supplementary materials](supplementary-materials.md).
 
@@ -85,7 +85,7 @@ Two more decisions, on where texts are stored and on the judges, are in [S.2](su
 | Security | Login and roles | Met | Passwords hashed with Argon2, signed token in an httpOnly cookie, role checked on the server |
 | Security | Least privilege | Met | Separate database logins for app, SQL agent, judge and Grafana |
 | Security | Encrypted connections | Open | The PoC runs on one machine over HTTP. Production needs TLS and `COOKIE_SECURE=true` |
-| Privacy | Only the data that is needed | Met | A customer reads 6 tables and only their own rows. No message texts in logs, Grafana or Langfuse |
+| Privacy | Only the data that is needed | Met | A customer reads 6 tables and only their own rows. No message texts in service logs, Grafana or Langfuse; they stay in PostgreSQL |
 | Privacy | Personal data of others stays hidden | Met | Names, codes and numbers are masked before a question is kept for reuse |
 | Privacy | Access, deletion and retention | Open | Users can't view or delete what is remembered, and there is no retention limit yet |
 | Residency | Data stays in our region | Partly | Local, with two exceptions: fallback calls send message texts to OpenRouter while our own model is down, and Langfuse, if switched on, gets roles, IDs, scores and times, but no texts |
@@ -100,13 +100,17 @@ Two more decisions, on where texts are stored and on the judges, are in [S.2](su
 
 ### B.1 C1: System context
 
-**Diagram:** [C1: system context](diagrams/C1.drawio.png) ([editable](diagrams/C1.drawio.drawio))
+![C1: system context](diagrams/C1.drawio.png)
+
+**C1: system context** ([image](diagrams/C1.drawio.png), [editable](diagrams/C1.drawio.drawio))
 
 Three kinds of users work with one system. Two external providers are connected: **OpenRouter** (fallback model) and **Langfuse** (optional; gets numbers and IDs, never texts).
 
 ### B.2 C2: Service deployment
 
-**Diagram:** [C2: service deployment](diagrams/C2.png) ([editable](diagrams/C2.drawio))
+![C2: service deployment](diagrams/C2.png)
+
+**C2: service deployment** ([image](diagrams/C2.png), [editable](diagrams/C2.drawio))
 
 The diagram shows every service with its port and hardware; the [service table](supplementary-materials.md#s6-services) adds what each one grows with.
 
@@ -115,7 +119,9 @@ The diagram shows every service with its port and hardware; the [service table](
 
 ### B.3 C3: Offline and online path
 
-**Diagram:** [C3: offline path, online path and what happens after the answer](diagrams/C3.png) ([editable](diagrams/C3.drawio))
+![C3: offline path, online path and what happens after the answer](diagrams/C3.png)
+
+**C3: offline path, online path and what happens after the answer** ([image](diagrams/C3.png), [editable](diagrams/C3.drawio))
 
 The file has three main parts, with each workflow in detail beside them.
 
@@ -260,7 +266,7 @@ The embedding model and the guard are small, so they run on the CPU, where the g
 
 **Input side:** guard → rights from the token → customer check → SQL allowlist → read-only role and row-level security.
 
-**Output side:** quote and number checks → second check of document answers → comparison after combining → no message texts in logs or dashboards.
+**Output side:** quote and number checks → second check of document answers → comparison after combining → no message texts in service logs, Grafana or Langfuse; they stay in PostgreSQL.
 
 ### D.2 Offline evaluation and release gates
 

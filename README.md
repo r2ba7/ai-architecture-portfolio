@@ -4,9 +4,9 @@ Work for the course AI Architecture Design (MLOps MENA Academy). The main projec
 
 ## Musa3id
 
-An internal assistant that answers policy questions from company documents and looks up orders, read-only. It runs on one laptop, with a self-hosted language model and a cloud model as backup.
+An assistant that answers policy questions from company documents and looks up orders, read-only. It runs on one laptop, with a self-hosted language model and a cloud model as backup.
 
-- **Answers with proof:** quotes and sources for policies, query results for orders. If there is no answer, it says so.
+- **Answers with proof:** quotes and sources for policies, query results for orders. If there is no answer, it is meant to say so.
 - **Everyone sees only their own:** rights come from the login, and the database enforces them.
 - **Handles real messages:** several questions at once, follow-ups, incomplete questions and small talk.
 - **Watched and tested:** every step is measured, answers are rated and judged, and scores are tied to versions.

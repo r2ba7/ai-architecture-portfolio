@@ -15,23 +15,23 @@ load_dotenv(ROOT / ".env")
 
 # Latency budget: the time the slowest 5% of messages may take per hop (seconds, the hop's steps of
 # one message added up). Grafana alerts when a hop's P95 goes over its budget. From the final runs of
-# 2026-12-23 plus a margin (measured P95 in the comments); the router and rewrite steps were not in them.
+# 2026-12-23 and 24 plus a margin (measured P95 in the comments); the router and rewrite steps were not in them.
 # The judges have no budget: they run offline.
 HOP_BUDGETS_S = {
     "prompt_injection": 0.2,   # guard, 0.03
-    "input_agent": 10.0,       # 8.3
+    "input_agent": 10.0,       # 7.5
     "router": 1.0,             # not measured
-    "similar_question": 0.3,   # 0.15
-    "document_search": 0.5,    # embedding + BM25 + reranker, 0.21
-    "compare": 0.5,            # 0.32
+    "similar_question": 0.3,   # 0.16
+    "document_search": 0.5,    # embedding + BM25 + reranker, 0.36
+    "compare": 0.5,            # 0.30
     "rewrite": 2.0,            # not measured
-    "write_answer": 12.0,      # 9.8
-    "verify_answer": 12.0,     # 10.6
+    "write_answer": 12.0,      # 9.5
+    "verify_answer": 12.0,     # 11.5
     "sql_agent": 18.0,         # one part, 15.8
-    "combine": 6.0,            # 4.8 in whole messages, 3.1 alone
+    "combine": 6.0,            # 4.7 in whole messages, 3.1 alone
 }
 DOCUMENT_AGENT_BUDGET_S = 15.0  # its search, writing and check together, 12.6
-ANSWER_BUDGET_S = 30.0  # the whole answer, 27.9
+ANSWER_BUDGET_S = 30.0  # the whole answer, 18.5
 
 
 @dataclass(frozen=True)
