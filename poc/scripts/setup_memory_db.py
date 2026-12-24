@@ -5,10 +5,11 @@ version kept here, is removed: Prometheus collects it now.
 
     memory.conversations         one row per conversation: owner, times, rating, summary
     memory.conversation_history  one row per turn: message, answer, thumbs, totals
+    memory.answered_questions    one row per answered question, without names, to help with a similar one
     memory.user_facts            one row per fact the user said about themselves (at most 20)
     logs.steps                   one row per step of a turn: search, LLM call, SQL query, ...
     logs.retrieved_passages      one row per passage a search found
-    logs.judgements              one row per judged turn
+    logs.judgements              one row per turn the user judge judged
     logs.background_calls        one row per LLM call outside of a turn: summaries, descriptions
 
 Row-level security: the Backend's role `ops_app` only sees conversations of the signed-in user
@@ -90,6 +91,19 @@ CREATE TABLE IF NOT EXISTS memory.user_facts (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK ((role = 'customer') = (customer_id IS NOT NULL))
 );
+
+-- The texts behind the vectors of the collection answered_questions (chat/similar.py). No owner: names
+-- and numbers are taken out before, and it helps other users. level: who it may help.
+CREATE TABLE IF NOT EXISTS memory.answered_questions (
+    id              UUID PRIMARY KEY,                 -- of its point in the vector DB
+    conversation_id UUID NOT NULL,
+    turn            INTEGER NOT NULL,
+    level           TEXT NOT NULL CHECK (level IN ('all', 'staff')),
+    saved           JSONB NOT NULL,
+    saved_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS answered_questions_conversation_idx
+    ON memory.answered_questions(conversation_id);
 
 CREATE INDEX IF NOT EXISTS user_facts_owner_idx ON memory.user_facts(username, role, updated_at);
 
@@ -177,15 +191,20 @@ CREATE TABLE IF NOT EXISTS logs.retrieved_passages (
         REFERENCES logs.steps(conversation_id, turn, step) ON DELETE CASCADE
 );
 
+-- Until 2026-12-23 one judge gave three scores and a cause. Never drops a table that has rows.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'logs' AND table_name = 'judgements' AND column_name = 'faithful')
+       AND NOT EXISTS (SELECT 1 FROM logs.judgements) THEN
+        DROP TABLE logs.judgements CASCADE;
+    END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS logs.judgements (
     conversation_id UUID NOT NULL,
     turn            INTEGER NOT NULL,
     rationale       TEXT NOT NULL,
-    faithful        BOOLEAN NOT NULL,
-    relevant        BOOLEAN NOT NULL,
-    complete        BOOLEAN NOT NULL,
-    passed          BOOLEAN NOT NULL GENERATED ALWAYS AS (faithful AND relevant AND complete) STORED,
-    cause           TEXT,               -- of a failure or a thumbs down
+    passed          BOOLEAN NOT NULL,   -- the user judge: good (thumbs up) or bad (thumbs down)
     model           TEXT NOT NULL,
     prompt_version  TEXT NOT NULL,
     judged_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -193,6 +212,9 @@ CREATE TABLE IF NOT EXISTS logs.judgements (
     FOREIGN KEY (conversation_id, turn)
         REFERENCES memory.conversation_history(conversation_id, turn) ON DELETE CASCADE
 );
+
+-- time and tokens of the judge's own call
+ALTER TABLE logs.judgements ADD COLUMN IF NOT EXISTS metadata JSONB;
 
 ALTER TABLE memory.conversations DROP CONSTRAINT IF EXISTS conversations_rating_check;
 ALTER TABLE memory.conversations ADD CONSTRAINT conversations_rating_check CHECK (rating IN ('good', 'bad'));
@@ -205,6 +227,13 @@ CREATE POLICY owner_only ON memory.user_facts USING (
     username = current_setting('app.username', true)
     AND role = current_setting('app.role', true)
     AND customer_id IS NOT DISTINCT FROM NULLIF(current_setting('app.customer_id', true), '')
+);
+
+ALTER TABLE memory.answered_questions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS by_level ON memory.answered_questions;
+CREATE POLICY by_level ON memory.answered_questions USING (
+    current_setting('app.role', true) IN ('admin', 'employee')
+    OR (current_setting('app.role', true) = 'customer' AND level = 'all')
 );
 
 ALTER TABLE memory.conversations ENABLE ROW LEVEL SECURITY;
@@ -233,6 +262,7 @@ GRANT UPDATE (last_active_at, ended_at, remembered_at, rating, rated_at, summary
     ON memory.conversations TO {app};
 GRANT UPDATE (feedback, feedback_at) ON memory.conversation_history TO {app};
 GRANT UPDATE (subject, fact, updated_at), DELETE ON memory.user_facts TO {app};
+GRANT UPDATE (level, saved), DELETE ON memory.answered_questions TO {app};
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA memory TO {app};
 GRANT INSERT ON logs.steps, logs.retrieved_passages, logs.background_calls TO {app};
 """

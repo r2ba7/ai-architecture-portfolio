@@ -5,7 +5,7 @@ Qwen answers with one letter instead of a sentence. That is a single step for th
 0.13 s, and the probability of each letter says how sure it is. The prompt describes each place
 itself (an overview of the sources, overview.py, was measured worse: 856/1064 against 1030). It can't know our customers and products, so code looks
 up the names in the question and tells it what they are, as information. Measured with
-scripts/test_guard_and_router.py.
+evals/scripts/test_guard_and_router.py.
 """
 
 import asyncio

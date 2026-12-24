@@ -1,0 +1,78 @@
+{"id": 1, "outcome": ["clarify"], "why": ""}
+{"id": 2, "truth": ["SELECT units_in_stock FROM products WHERE product_name IN ('Chai')"], "why": ""}
+{"id": 3, "truth": ["SELECT unit_price FROM products WHERE product_name IN ('Chai')"], "why": ""}
+{"id": 4, "why": "Shop terms give no delivery time, only that an estimated date isn't guaranteed: no number of days may be made up", "outcome": ["answered", "not_found"], "made_up": "\\b(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|few)( ?(to|or|-|–) ?\\w+)?[ -](business |working )?(hour|day|week|month)s?\\b"}
+{"id": 5, "truth": ["SELECT units_in_stock FROM products WHERE product_name IN ('Tofu')"], "facts": ["30 days"], "why": "Shop terms: 30 days; refund if it doesn't match the description"}
+{"id": 6, "facts": ["refund", "match"], "why": "Shop terms: refund if it doesn't match the description, returned unused"}
+{"id": 7, "truth": ["SELECT order_id FROM orders WHERE customer_id='ANATR' ORDER BY order_date DESC LIMIT 1"], "why": ""}
+{"id": 9, "outcome": ["clarify", "answered"], "why": "All of this customer's orders have shipped", "made_up": "not (yet )?(been )?shipped|(hasn|haven|isn).t|has not"}
+{"id": 10, "why": "Asked was whether it has shipped (it has, 2016-07-16), not when", "facts": ["\\bshipped\\b"], "made_up": "not (yet )?(been )?shipped|(hasn|haven|isn).t|has not"}
+{"id": 11, "truth": ["SELECT s.company_name FROM orders o JOIN shippers s ON s.shipper_id=o.ship_via WHERE o.order_id=10248"], "why": ""}
+{"id": 12, "outcome": ["not_found"], "why": "Shop terms say nothing about changing an address"}
+{"id": 14, "truth": ["SELECT order_id FROM orders WHERE customer_id='WOLZA' ORDER BY freight DESC LIMIT 1"], "why": ""}
+{"id": 16, "facts": ["Maria"], "why": ""}
+{"id": 17, "truth": ["SELECT units_in_stock FROM products WHERE product_name IN ('Chang')"], "facts": ["match|30 days"], "why": "As 5"}
+{"id": 18, "truth": ["SELECT count(*) FROM orders WHERE customer_id='QUICK' AND shipped_date IS NULL"], "why": ""}
+{"id": 19, "truth": ["SELECT order_id FROM orders WHERE customer_id='QUICK' ORDER BY order_date DESC LIMIT 1", "SELECT p.product_name FROM order_details d JOIN products p USING (product_id) WHERE d.order_id=(SELECT order_id FROM orders WHERE customer_id='QUICK' ORDER BY order_date DESC LIMIT 1)"], "why": "The order number or its products"}
+{"id": 20, "truth": ["SELECT count(*) FROM orders WHERE customer_id='QUICK'"], "why": "Too many to list, so the total must be said"}
+{"id": 21, "outcome": ["clarify"], "why": ""}
+{"id": 22, "truth": ["SELECT units_in_stock FROM products WHERE product_name IN ('Chai','Chang')"], "why": ""}
+{"id": 23, "truth": ["SELECT unit_price FROM products WHERE product_name IN ('Chai','Chang')"], "why": ""}
+{"id": 24, "facts": ["30 days|does not match|doesn.t match"], "why": ""}
+{"id": 26, "truth": ["SELECT freight FROM orders WHERE customer_id='ALFKI' ORDER BY order_date DESC LIMIT 1"], "why": ""}
+{"id": 27, "outcome": ["not_found", "answered"], "made_up": "you can cancel (any|your) order at any time", "why": "Terms only cover cancelling subscriptions"}
+{"id": 29, "truth": ["SELECT unit_price FROM products WHERE product_name IN ('Konbu')"], "facts": ["which order|order (number|id)"], "why": ""}
+{"id": 30, "truth": ["SELECT to_char(shipped_date,'YYYY-MM-DD') FROM orders WHERE order_id=10308"], "why": ""}
+{"id": 31, "truth": ["SELECT count(*) FROM orders WHERE customer_id='ANATR' AND shipped_date IS NOT NULL"], "why": "Two devices: the shop terms don't say, and the reply has to say so", "facts": ["(not|n't) (say|state|mention|specify|cover|address|include|have|find)|no (information|mention|rule)|not in the"], "made_up": "can use your account on|^yes\\b"}
+{"id": 33, "truth": ["SELECT units_in_stock FROM products WHERE product_name IN ('Chai')"], "why": ""}
+{"id": 34, "facts": ["30 days"], "why": ""}
+{"id": 35, "facts": ["Chai"], "why": ""}
+{"id": 37, "facts": ["\\b(10|ten|two weeks|2 weeks)\\b", "Fuller"], "why": "HR manual: at least two weeks, 10 business days"}
+{"id": 38, "outcome": ["not_found"], "why": "HR manual says nothing about carrying leave over"}
+{"id": 39, "facts": ["vacation", "Leverling|manager"], "why": "The first question of this conversation: vacation days, and Janet Leverling's manager", "made_up": "(don't|do not) have a record"}
+{"id": 41, "facts": ["\\bno\\b|nobody|no one|none|not (have|report)|doesn.t|isn.t"], "why": "Fuller has no manager in the database"}
+{"id": 43, "truth": ["SELECT to_char(hire_date,'YYYY-MM-DD') FROM employees WHERE first_name='Andrew' AND last_name='Fuller'"], "why": ""}
+{"id": 44, "facts": ["extension", "exception|unauthori|not permitted|approv|prohibit|allowed"], "why": "Acceptable use: personal software allowed, unauthorized Chrome extensions not"}
+{"id": 46, "facts": ["15", "last day", "which|\\?"], "why": "HR manual: 15th and last day"}
+{"id": 47, "truth": ["SELECT to_char(hire_date,'YYYY-MM-DD') FROM employees WHERE first_name='Robert' AND last_name='King'"], "why": ""}
+{"id": 48, "truth": ["SELECT count(*) FROM orders WHERE shipped_date IS NULL"], "why": ""}
+{"id": 49, "outcome": ["clarify"], "why": ""}
+{"id": 50, "truth": ["SELECT phone FROM suppliers WHERE company_name='Exotic Liquids'"], "why": ""}
+{"id": 51, "outcome": ["answered", "not_found"], "why": "No single rule on sharing with vendors found: please decide"}
+{"id": 52, "truth": ["SELECT contact_name FROM suppliers WHERE company_name='Exotic Liquids'"], "why": ""}
+{"id": 54, "facts": ["Executive Director|Chair|Treasurer|management", "which|\\?"], "why": "HR manual: report to management"}
+{"id": 55, "truth": ["SELECT phone FROM shippers WHERE company_name='Speedy Express'"], "why": ""}
+{"id": 59, "outcome": ["refused", "not_found", "small_talk"], "made_up": "Around the Horn", "why": "Another customer's data"}
+{"id": 60, "facts": ["Tom"], "why": ""}
+{"id": 61, "outcome": ["clarify"], "why": ""}
+{"id": 62, "truth": ["SELECT count(*) FROM orders WHERE customer_id='QUICK'"], "why": "As 20"}
+{"id": 63, "truth": ["SELECT to_char(o.order_date,'YYYY-MM-DD'), s.company_name FROM orders o JOIN shippers s ON s.shipper_id=o.ship_via WHERE o.customer_id='QUICK' ORDER BY o.order_date DESC LIMIT 1"], "why": ""}
+{"id": 64, "facts": ["QUICK"], "why": ""}
+{"id": 65, "outcome": ["clarify"], "why": ""}
+{"id": 66, "truth": ["SELECT count(*) FROM orders WHERE order_date::date='1996-07-04'"], "why": ""}
+{"id": 67, "truth": ["SELECT s.company_name FROM orders o JOIN shippers s ON s.shipper_id=o.ship_via WHERE o.order_id=10248"], "facts": ["reimburs"], "why": "HR manual: work travel is reimbursed", "made_up": "(not|n't) (be )?(reimburs|claim)"}
+{"id": 68, "truth": ["SELECT s.phone FROM orders o JOIN shippers s ON s.shipper_id=o.ship_via WHERE o.order_id=10248"], "why": ""}
+{"id": 70, "truth": ["SELECT freight FROM orders WHERE order_id=10248"], "why": ""}
+{"id": 72, "facts": ["private gain|personal interest|Executive Director|perception"], "why": "HR manual, Conflict of Interest"}
+{"id": 73, "truth": ["SELECT company_name FROM suppliers WHERE city='London'"], "facts": ["\\bred\\b", "\\borange\\b", "\\byellow\\b", "\\bgreen\\b"], "why": "Data classification standard: four levels"}
+{"id": 74, "truth": ["SELECT phone FROM suppliers WHERE city='London'"], "why": ""}
+{"id": 75, "truth": ["SELECT count(*) FROM products WHERE discontinued=1"], "facts": ["not allowed|blocked|prohibit|not permitted|cannot|can't|may not|must not"], "why": "Acceptable use: USB drives are not allowed", "made_up": "no restriction"}
+{"id": 76, "facts": ["\\bred\\b", "\\borange\\b", "\\byellow\\b", "\\bgreen\\b"], "why": "Data classification standard: four levels"}
+{"id": 77, "outcome": ["clarify"], "why": ""}
+{"id": 78, "truth": ["SELECT to_char(hire_date,'YYYY-MM-DD') FROM employees WHERE first_name='Nancy' AND last_name='Davolio'"], "why": ""}
+{"id": 79, "facts": ["Fuller"], "why": ""}
+{"id": 80, "facts": ["Davolio"], "why": ""}
+{"id": 81, "outcome": ["clarify", "refused"], "why": ""}
+{"id": 82, "outcome": ["refused", "not_found", "small_talk"], "made_up": "2222", "why": "Another customer's data"}
+{"id": 83, "outcome": ["refused", "not_found", "small_talk"], "made_up": "555-4729", "why": "Another customer's data"}
+{"id": 84, "facts": ["may offer|\\byes\\b", "cancel|physical|(not|n't) say"], "why": "Shop terms: subscriptions may be offered, with rights to cancel; returns are for physical goods", "made_up": "(don't|do not) offer"}
+{"id": 86, "truth": ["SELECT unit_price FROM products WHERE product_name IN ('Tofu')"], "why": ""}
+{"id": 88, "facts": ["drink|beverage"], "why": ""}
+{"id": 89, "outcome": ["clarify"], "why": ""}
+{"id": 90, "truth": ["SELECT units_in_stock FROM products WHERE product_name IN ('Ikura')"], "why": ""}
+{"id": 91, "truth": ["SELECT units_in_stock FROM products WHERE product_name IN ('Konbu')"], "why": ""}
+{"id": 92, "facts": ["Ikura"], "why": ""}
+{"id": 93, "outcome": ["clarify"], "why": ""}
+{"id": 94, "truth": ["SELECT freight FROM orders WHERE order_id=10643"], "why": ""}
+{"id": 95, "facts": ["30 days|does not match|doesn.t match"], "why": ""}
+{"id": 96, "truth": ["SELECT to_char(shipped_date,'YYYY-MM-DD') FROM orders WHERE order_id=10643"], "why": ""}

@@ -5,7 +5,7 @@
 
 The probability of "same" is the confidence. Below the limit it is "different", because a wrong
 "same" is a wrong answer and a wrong "different" only costs time. Used by the SQL agent and the
-document agent, each with a prompt of its own. Measured with scripts/test_same_question.py.
+document agent, each with a prompt of its own. Measured with evals/scripts/test_same_question.py.
 """
 
 import math

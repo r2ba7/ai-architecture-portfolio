@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from datetime import date
 
 import httpx
 from prometheus_client import Counter
@@ -68,10 +69,15 @@ class Services:
 
     async def names(self) -> dict[str, list[str]]:
         """Every name in the sales database, by what it is."""
+        return (await self.names_and_today())[0]
+
+    async def names_and_today(self) -> tuple[dict[str, list[str]], date]:
+        """The names, and the date that counts as today: the SQL agent decides it for both agents."""
         try:
             r = await self.http.get(f"{settings.SQL_AGENT_URL}/names")
             r.raise_for_status()
-            return r.json()["names"]
+            found = r.json()
+            return found["names"], date.fromisoformat(found["today"])
         except httpx.HTTPError as e:
             raise ServiceError("SQL Agent", e) from e
 
@@ -87,6 +93,32 @@ class Services:
                                     params={k: v for k, v in params.items() if v is not None})
             r.raise_for_status()
             return r.json()
+        except httpx.HTTPError as e:
+            raise ServiceError("Backend", e) from e
+
+    async def summaries(
+        self, username: str, role: str, customer_id: str | None, ids: list[str]
+    ) -> dict[str, str]:
+        """The summaries of these conversations of the user, by id. The vector DB has only the ids."""
+        return (await self._backend("POST", "/internal/summaries", {
+            "username": username, "role": role, "customer_id": customer_id, "ids": ids})).json()
+
+    async def save_answered(self, role: str, questions: list[dict]) -> None:
+        """Keep the texts of answered questions in PostgreSQL; the vector DB gets only their ids."""
+        await self._backend("PUT", "/internal/answered", {"role": role, "questions": questions})
+
+    async def answered(self, role: str, ids: list[str]) -> dict[str, dict]:
+        """The texts of answered questions, by id: only what this role may be helped by."""
+        return (await self._backend("POST", "/internal/answered/read", {"role": role, "ids": ids})).json()
+
+    async def forget_answered(self, conversation_id: str) -> None:
+        await self._backend("DELETE", f"/internal/answered/{conversation_id}", None)
+
+    async def _backend(self, method: str, path: str, body: dict | None) -> httpx.Response:
+        try:
+            r = await self.http.request(method, f"{settings.BACKEND_URL}{path}", json=body)
+            r.raise_for_status()
+            return r
         except httpx.HTTPError as e:
             raise ServiceError("Backend", e) from e
 

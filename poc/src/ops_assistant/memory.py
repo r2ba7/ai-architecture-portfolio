@@ -39,7 +39,7 @@ from . import background, background_calls
 from .metrics import COMPACTED_TOKENS, COMPACTION_SECONDS, COMPACTIONS, USER_FACTS
 from .auth import User
 from .config import settings
-from .db import scoped_connection
+from .db import DATABASE_DOWN_ERRORS, scoped_connection
 
 log = logging.getLogger("uvicorn.error")
 
@@ -82,11 +82,15 @@ def asked(metadata: dict[str, Any] | None) -> list[dict[str, str]]:
 _locks: defaultdict[User, asyncio.Lock] = defaultdict(asyncio.Lock)  # one summary at a time
 
 
-async def recall(user: User, conversation_id: UUID | None) -> dict[str, Any]:
-    """The memory for the next message. Never raises: without it the user still gets an answer."""
+async def recall(user: User, conversation_id: UUID | None) -> dict[str, Any] | None:
+    """The memory for the next message. None: the database is down, so nothing can be answered.
+    Never raises: after any other error the user still gets an answer, without the memory."""
     try:
         await update(user, conversation_id)
         return await _read(user, conversation_id)
+    except DATABASE_DOWN_ERRORS as e:
+        log.error("The database can't be reached: %s", type(e).__name__)
+        return None
     except Exception:
         log.exception("The memory could not be read")
         return {}

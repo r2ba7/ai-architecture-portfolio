@@ -156,13 +156,13 @@ class InputAgent:
         return result
 
     async def _run(self, asker: Asker, result: AgentResult) -> None:
-        known = await self._names.get()
+        known, today = await self._names.get(), await self._names.today()
         role_names = FOR_CUSTOMERS if asker.role == "customer" else FOR_STAFF
-        tools = self._tools(asker, result, lambda text: known.find(text, role_names & COMPANY_THINGS))
+        tools = self._tools(asker, result, today, lambda text: known.find(text, role_names & COMPANY_THINGS))
         by_name = {t.name: t for t in tools}
         bound = self._llm.bind_tools(tools, tool_choice="required", parallel_tool_calls=True)
         messages: list[BaseMessage] = [
-            SystemMessage(INPUT_AGENT_PROMPT.system.format(who=_who(asker), today=date.today().isoformat())),
+            SystemMessage(INPUT_AGENT_PROMPT.system.format(who=_who(asker), today=today.isoformat())),
             HumanMessage(_first_message(asker) + name_lines(known.find(asker.message, role_names)))]
         while result.calls < settings.INPUT_AGENT_MAX_CALLS:
             with trace().step("llm", "input_agent") as step:
@@ -214,7 +214,7 @@ class InputAgent:
                 return
         result.stopped = f"no finish after {result.calls} calls"
 
-    def _tools(self, asker: Asker, result: AgentResult,
+    def _tools(self, asker: Asker, result: AgentResult, today: date,
                names_in: Callable[[str], dict[str, str]]) -> list[StructuredTool]:
         texts = INPUT_AGENT_PROMPT.texts
 
@@ -234,7 +234,7 @@ class InputAgent:
             """The summary of the user's earlier conversation that fits best, and what was said
             earlier in this conversation. topic: the words to search for, like "name" or "Tofu
             price". days: only the last so many days (0 = any time)."""
-            found = await self._past.fetch(asker.username, asker.role, topic, max(0, days),
+            found = await self._past.fetch(asker.username, asker.role, asker.customer_id, today, topic, max(0, days),
                                            exclude=asker.conversation_id, question=asker.message)
             return "\n\n".join(p for p in (found, this_conversation(asker.memory)) if p) or texts["no_memories"]
 

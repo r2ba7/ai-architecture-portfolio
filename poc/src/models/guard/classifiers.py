@@ -1,5 +1,5 @@
 """Guard classifiers. The service runs the ONNX prompt-injection guard (Horizon-Labs guard small);
-Classifier (PyTorch) is kept for scripts/compare_guards.py, which compares other guards with it."""
+Classifier (PyTorch) is kept for evals/scripts/compare_guards.py, which compares other guards with it."""
 
 from pathlib import Path
 

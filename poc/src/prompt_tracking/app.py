@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from monitoring.metrics import measure
 
-from . import data, server, settings
+from . import data, matrix, server, settings
 from .catalog import PROMPTS
 from .setup import setup
 from .store import DataVersion, PromptStore, Registered
@@ -38,9 +38,18 @@ async def lifespan(app: FastAPI):
         app.state.data = {d.name: d for d in recorded}
         for d in recorded:
             log.info("%s v%d%s", d.name, d.version, f"  NEW: {d.changes}" if d.new else "")
+        await asyncio.to_thread(show_matrix)
         yield
     finally:
         await asyncio.to_thread(server.stop, process)
+
+
+def show_matrix() -> None:
+    """The latest score and numbers of every component, for Grafana. Never stops the service."""
+    try:
+        matrix.publish(matrix.read())
+    except Exception as e:
+        log.warning("No metrics matrix: %r", e)
 
 
 def record_all(store: PromptStore) -> list[DataVersion]:
@@ -127,11 +136,13 @@ def save_run(request: Request, body: RunIn) -> RunOut:
     used += [data.Data(s.name, s.source, s.lines) for s in body.setup]
     used += [read_live(name) for name in body.depends_on]
     try:
-        return RunOut(url=store.save_run(
+        url = store.save_run(
             body.test, body.name, {p.id: p.fingerprint for p in body.prompts}, body.metrics,
-            body.settings, body.misses, used))
+            body.settings, body.misses, used)
     except LookupError as e:
         raise HTTPException(409, str(e)) from e
+    show_matrix()
+    return RunOut(url=url)
 
 
 def read_live(name: str) -> data.Data:

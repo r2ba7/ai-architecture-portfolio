@@ -13,7 +13,7 @@ from chat.memory import CLARIFY, CONVERSATION_ANSWER, REWRITE_MESSAGE, SPLIT, SU
 from chat.combine import COMBINE  # with its output, as the step sends it
 from chat.prompts import INPUT_AGENT_PROMPT, ROUTE_PROMPT, SAME_ANSWER_PROMPT
 from ingestion.description import DESCRIBE
-from judge.prompts import CAUSE, SCORE
+from judge.prompts import COMPLETE, USER
 from models import settings as model_settings
 from models.scope import scope_request
 from sql_agent.prompts import AGENT, MORE_TABLES, PLAN, SAME_QUERY, SCOPE, WRITE
@@ -32,7 +32,7 @@ PROMPTS = (
     FIND_FACTS, SAME_SUBJECT,
     SAME_ANSWER_PROMPT, COMBINE, REWRITE, ANSWER, VERIFY_ANSWER,
     SCOPE, SAME_QUERY, PLAN, MORE_TABLES, AGENT, WRITE,
-    DESCRIBE, SCORE, CAUSE, DECISION_SCOPE, EMBEDDING_QUERY,
+    DESCRIBE, COMPLETE, USER, DECISION_SCOPE, EMBEDDING_QUERY,
 )
 if len({p.id for p in PROMPTS}) != len(PROMPTS):
     raise ValueError("Two prompts have the same ID")

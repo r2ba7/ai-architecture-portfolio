@@ -14,7 +14,7 @@
     answer_parts                       one after the other: they share one GPU
       |
       |--(one part)--> END
-    combine --> END                    Gemini writes the answers as one reply (combine.py); if code
+    combine --> END                    Qwen writes the answers as one reply (combine.py); if code
                                        finds a number or source lost or added, each answer under its heading
 
 Each part runs in a graph of its own:
@@ -371,8 +371,9 @@ def build_graph(
         """All answers as one reply, in the order of the message (combine.py)."""
         show("combine")
         sections, sources = put_together(state["parts"], state["answers"])
-        with trace().step("combine", "combine", parts=len(sections)):
-            reply = await combiner(state["message"], sections)
+        with trace().step("combine", "combine", parts=len(sections)) as step:
+            reply, result = await combiner(state["message"], sections)
+            step.output = {"result": result}
         outcomes = {a["outcome"] for a in state["answers"]}
         return {
             "reply": reply, "sources": sources,

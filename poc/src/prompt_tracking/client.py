@@ -103,10 +103,10 @@ def save_test_run(
     test: str, name: str, prompts: Iterable[Prompt], metrics: dict[str, float],
     settings_used: dict[str, str | int | float | bool] | None = None, misses: Iterable[str] = (),
     questions: Iterable[Questions] = (), depends_on: Iterable[str] = (),
-) -> None:
+) -> str | None:
     """Save the score of a test in MLflow, with the versions of the prompts it measured and of the
     data it depends on: its questions, the models and settings, and DOCUMENTS or DATABASE if the
-    answers come from there."""
+    answers come from there. Returns the address of the run; None if it wasn't saved."""
     body = {
         "test": test, "name": name, "metrics": metrics, "settings": settings_used or {},
         "prompts": [{"id": p.id, "fingerprint": p.fingerprint} for p in prompts],
@@ -123,3 +123,5 @@ def save_test_run(
         print(f"   NOT saved in MLflow: the service is not reachable ({type(e).__name__})")
     else:
         print(f"   saved in MLflow: {r.json()['url']}")
+        return r.json()["url"]
+    return None

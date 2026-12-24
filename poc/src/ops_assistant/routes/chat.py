@@ -5,8 +5,8 @@ they decide which documents may be searched and which rows of the sales database
 
 The answer is streamed as one JSON object per line: {"type": "progress"} for each step,
 {"type": "memory"} with what was recalled for the message and {"type": "step"} when a step has
-ended, with what it did and the full prompt of an LLM call (both for the debug panel, roles in
-DEBUG_PANEL_ROLES), {"type": "text"} pieces while it is written, then {"type": "done"} with the
+ended, with what it did and the full prompt of an LLM call (both for the debug panel, unless
+settings.is_hidden), {"type": "text"} pieces while it is written, then {"type": "done"} with the
 final reply and its sources, or {"type": "error"}. The full prompts are only passed on, never saved.
 
 Every finished turn is saved with its logs, also refused, blocked and failed ones. The last event
@@ -32,15 +32,13 @@ from sql_agent.schemas import PartReport, PlotData
 from .. import background, conversations, flow, logs, memory, similar
 from ..auth import User, current_user
 from ..config import settings
+from ..db import DATABASE_DOWN
 from ..langfuse import langfuse
 from ..metrics import count_answer
 from ..versions import add_versions, behind_answer
 
 # What the turn itself keeps of the answer; everything else is in its logs.
 METADATA = ("outcome", "parts", "guard_score", "timings_ms")
-# Who gets the debug panel: the recalled memory, and every step with its prompts. Everyone while
-# debugging; later employees and admins only.
-DEBUG_PANEL_ROLES = frozenset({"admin", "employee", "customer"})
 SAVE_TIMEOUT_S = 5  # the user waits for this, so a broken database must not hold the answer back
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -71,18 +69,18 @@ class ChatResponse(BaseModel):
 
     reply: str
     sources: list[ChatSource] = []
-    database: list[PartReport] = []  # staff only: the queries and checks behind an orders answer
+    database: list[PartReport] = []  # the queries and checks behind an orders answer, unless is_hidden
     # Charts of the results an orders answer is based on (sql_agent/plot.py), for every role: only
     # numbers of rows this user may see. Shown with the fresh answer only, never saved.
     plots: list[PlotData] = []
 
 
-def visible_reply(result: dict[str, Any], user: User) -> ChatResponse:
-    """What this user may see of a result."""
+def visible_reply(result: dict[str, Any]) -> ChatResponse:
+    """What the user sees of a result."""
     reply = ChatResponse.model_validate(result)
     reply.plots = [plot for part in reply.database for plot in part.plots]
-    if user.role == "customer":
-        reply.database = []  # customers don't need to see table and column names
+    if settings.is_hidden:
+        reply.database = []
     return reply
 
 
@@ -161,7 +159,12 @@ async def answer_and_save(
             yield line({"type": "progress", "stage": "compact", "part": 1, "parts": 1})
             await memory.compact(user, conversation_id)
         remembered = await memory.recall(user, conversation_id)
-        debug = user.role in DEBUG_PANEL_ROLES
+        if remembered is None:
+            flow.database_down()
+            yield line({"type": "error", "detail": DATABASE_DOWN,
+                        "conversation_id": str(conversation_id) if conversation_id else None, "turn": None})
+            return
+        debug = not settings.is_hidden
         if debug:
             yield line({"type": "memory", "facts": remembered.get("facts", []),
                         "earlier": remembered.get("earlier", ""), "turns": remembered.get("turns", [])})
@@ -178,7 +181,7 @@ async def answer_and_save(
     duration_ms = round((time.monotonic() - start) * 1000)
     saved_id, turn = await save(user, conversation_id, message, event, duration_ms)
     if event["type"] == "done":
-        visible = visible_reply(event, user).model_dump()
+        visible = visible_reply(event).model_dump()
     else:
         visible = {"detail": event["detail"]}
     if turn:

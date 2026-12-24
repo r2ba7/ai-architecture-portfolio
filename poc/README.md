@@ -4,7 +4,7 @@ Design choices for the capstone, recorded as they are decided.
 
 ## 1. System Context (C1)
 
-System name: **Operations Assistant**. In C1, the system is one box holding all services, the database and the documents. The actors (Admin, Employee, Customer) and the external **LLM Providers** system (self-hosted Qwen + OpenRouter API) sit around it.
+System name: **Operations Assistant**. In [C1](../capstone/diagrams/C1.drawio.png), the system is one box holding all services, the database, the documents and the self-hosted Qwen. Around it are the actors (Admin, Employee, Customer) and the external providers (OpenRouter, and Langfuse if turned on).
 
 ### 1.1 Users (actors)
 
@@ -32,13 +32,13 @@ All three actors use the same backend.
 
 - **Frontend:** React + TypeScript.
 - **Backend:** FastAPI, async.
-- **Streaming:** responses will be streamed, added at the end.
+- **Streaming:** the page shows each step while it runs, and the text once it is checked.
 
 ### 1.4 Security principles
 
 - **Data scoping is enforced at login, not left to the LLM.** A customer's identity comes from the token, never from the prompt, and every data access is limited to that customer.
 - **Guardrails on every step:** query, retrieval and output.
-- **A dedicated model detects SQL injection** in user input.
+- **A dedicated model detects prompt injection** in user input. SQL is secured by an allowlist and the database itself (4.9).
 
 ### 1.5 Data sources
 
@@ -74,18 +74,18 @@ All three actors use the same backend.
   - **Cross-encoder reranker** (GPU): medium weight, heavier than the embedding model, so it needs its own scaling under many concurrent questions
   - **Embedding model:** lightest, on the CPU
   - **Guard model:** Horizon-Labs prompt-injection-guard-small, 8-bit ONNX (prompt injection), on the CPU. Generated SQL has no model check (see the SQL agent)
-  - **Decision model:** OpenDecider-nano, checks whether a customer asks about other customers' data, on the GPU
+  - **Decision model:** OpenDecider-nano, on the GPU. Off: Qwen does its work now
 - **Each microservice exposes an API, including a health check.** The caller checks a model service's health before calling it.
-- **Two gateways, each its own service.** They check the health of their providers and fail over, always local first. If no provider can answer, they return a clear error.
+- **Two gateways, each its own service** (the Decision Gateway is off). They check the health of their providers and fail over, always local first. If no provider can answer, they return a clear error.
   - **LLM Gateway:** `POST /v1/chat/completions`: Qwen, then Gemini on OpenRouter
   - **Decision Gateway:** `POST /v1/decisions`: OpenDecider-nano, then Jev on OpenRouter (same request and response shape)
   - When a fallback is used, that message leaves the machine; the `X-LLM-Provider` header says who answered.
-  - A request with the header `X-LLM-Provider: openrouter` goes to OpenRouter only. The combine step does this, so its answers always leave the machine.
+  - A request with the header `X-LLM-Provider: openrouter` goes to OpenRouter only. No step does this by default.
 - **GPU pool, one service per model.** In the cloud, the GPU models share one pool of GPUs that grows and shrinks with demand, but each stays its own service with its own scaling and cost.
-  - On the PoC laptop (6 GB), Qwen, the decision model and the cross-encoder share one GPU: 5.8 GB in use. The embedding model and the guards don't fit next to them, so they run on the CPU.
+  - On the PoC laptop (6 GB), Qwen and the cross-encoder share one GPU: about 5.3 GB in use. The embedding model and the guards don't fit next to them, so they run on the CPU.
   - Each service's device is a setting: `RERANKER_DEVICE`, `DECISION_DEVICE`, `EMBEDDING_DEVICE`, `GUARD_DEVICE` (`cuda` or `cpu`).
   - If other programs need GPU memory, Windows can move part of Qwen to normal memory, and answers become about 6 times slower. Restarting `qwen-svc` fixes it.
-- **Guard Service: no gateway either.** There is no fallback: if it is down, messages and SQL are not let through.
+- **Guard Service: no gateway either.** There is no fallback: if it is down, no message is let through.
   - Its scores are an extra layer. Read-only access is guaranteed by query validation, database grants and row-level security.
   - Text longer than a model's window is checked in overlapping windows, and the highest score counts.
   - Model revisions are pinned, and no code from the model repos is executed.
@@ -98,7 +98,7 @@ All three actors use the same backend.
 
 ## 3. Simulated "today"
 
-Northwind's newest order is from 28 Oct 2023. For date-based policy checks (e.g. the 30-day return window), the PoC treats the newest order date in the database as "today". The value can be overridden in configuration. The data itself is not changed.
+Northwind's newest order is from 28 Oct 2023. For date-based policy checks (e.g. the 30-day return window), the PoC treats the newest order date in the database as "today", in the input agent and in the SQL agent (which hands it to the input agent with the list of names). The value can be overridden in configuration. The data itself is not changed.
 
 ## 4. Ingestion
 
@@ -106,7 +106,7 @@ Admins upload policy PDFs; the **Ingestion Service** turns them into searchable 
 
 ### 4.1 Flow
 
-1. **Health gate.** Before any work (preview or ingest), the service checks PostgreSQL, the Embedding Service, the LLM Gateway, the vector DB and object storage (write probe). If any fails, it stops with a 503 naming the failed dependency. `GET /health` reports each one.
+1. **Health gate.** Before a preview (right after the PDF is validated) and before an ingest, the service checks PostgreSQL, the Embedding Service, the LLM Gateway, the vector DB and object storage (write probe). If any fails, it stops with a 503 naming the failed dependency. `GET /health` reports each one.
 2. **Upload → preview.** The PDF is validated (`.pdf`, `%PDF-` header, readable, not encrypted, ≤ 25 MB), staged in object storage, parsed, and Qwen (through the LLM Gateway) writes a 2–4 sentence **description** from a **document map**: title + file name + the full heading tree + the first ~500 tokens of text. Qwen never sees the whole PDF. The admin also picks the **audience**: `staff` (admin + employee, the default) or `all` (customers too).
 3. **Review → Next.** The admin can edit the description, then presses **Next**. A background job runs: chunk → `chunks.json` to storage → embed the chunks → BM25 keyword vectors for every level → vectors to the vector DB. Status: `pending → processing → done | failed`.
 
@@ -236,22 +236,23 @@ Dense search covers the chunks; keyword search covers every level, so words in a
 The **Chat Service** (LangGraph, `src/chat/`) runs these steps. The Backend forwards each message with the role from the verified login token and the memory (4.10).
 
 ```
-guard -> understand -> choose places -> answer each part -> (more than one part?) combine -> user
-         rewrite,       documents,      SQL agent (4.9), document agent,
-         split          orders, memory  or an answer from memory
+guard -> input agent -> answer each part -> (more than one part?) combine -> user
+         splits, fills in,  SQL agent (4.9),
+         asks back          document agent,
+                            or its own reply
 ```
 
 1. **Guard**: the input guard checks the message for prompt injection. If the guard is down, nothing passes.
-2. **Understand** (`INPUT_FLOW`): one structured LLM call (`one_step`) rewrites the message with the memory ("and when was the last one?" becomes "When was my last order?"), splits it into questions and marks each complete or incomplete; an incomplete one is asked back, with what is missing. Before it, a **code handshake** fills a short reply to a question we asked ("Chai", "order 10248") into the open request, without an LLM call. `INPUT_FLOW=agent` runs an input agent with tools instead, kept for comparison. Only this step and answers from memory see the conversation; the agents get a complete question. "I", "me" and "my" always mean the signed-in user, from the login token. Not finished: see [capstone/README.md](../capstone/README.md), section 6.
-3. **Choose places**: the router picks `documents`, `orders`, `conversation` or `other` for each question (see below). Questions about the conversation are answered from memory. A self-introduction ("Hi, I'm Maria Anders") goes to `other`: it is stored, but left out of the memory. Company data is always looked up again: "check my orders" never gets an earlier answer, which may be old.
-4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
-5. **Combine**: only if there is more than one part. Code numbers the sources throughout, and Gemini on OpenRouter writes the answers as one text (the gateway sends this step there only, `COMBINE_PROVIDER`). Code then compares: if a number or source is missing or new, or Gemini doesn't answer, the user gets each answer under its own heading instead. Long answers always stay under headings. Gemini, not Qwen: on 50 cases of `scripts/test_combine.py` Qwen got 44 right (5 times it copied "no answer" without saying for which question), Gemini 50; Gemini on all 106: 106 right, median 1.1 s.
+2. **Input agent** (`src/chat/input_agent.py`): one agent decides what happens with every part of the message. It always gets the latest 3 turns, the facts about the user, an open question if the assistant asked one, and the names in the message that are in the database. Each part gets exactly one tool: `send_to_database`, `send_to_documents`, `reply` (small talk, or an answer from memory), `ask_user` or `discard`. `fetch_memories` finds older turns and earlier conversations. Code checks that no meaningful word is left over, that a part has one tool only, and that the agent's own reply names nothing from the company's data. It has at most 5 LLM calls; what is left then is answered with a request to say it again. "I", "me" and "my" always mean the signed-in user, from the login token.
+3. **Similar question**: for a database or document part, an earlier question like it is looked up (see below).
+4. **Answer**: all database topics go to the SQL agent as one question, because it plans its own queries. A topic like an earlier question stays on its own. Every document topic is a run of the document agent (below). Parts run one after the other: they share one GPU.
+5. **Combine**: only if there is more than one part. Code numbers the sources throughout, and Qwen writes the answers as one text (Gemini only if Qwen can't answer; `COMBINE_PROVIDER=openrouter` always uses Gemini). Code then compares: if a number or source is missing or new, or the model doesn't answer, the user gets each answer under its own heading instead. Long answers always stay under headings. On 50 cases of `evals/scripts/test_combine.py` Qwen got 44 right (5 times it copied "no answer" without saying for which question) and Gemini 50. Qwen is used so that answers stay on this computer.
 
-`scripts/test_memory.py` measures steps 1 to 3 on 57 messages: 54 right, median 1.8 s, max 5.7 s.
+`evals/scripts/test_input_agent.py --final` measures the input agent: 82 of 100 right.
 
 #### Router
 
-Qwen reads a short overview of what the documents and the sales database contain and answers with one letter, one per place (documents, orders, the conversation, other). That is a single step for the model, and the probability of each letter says how sure it is. Compared on 271 labelled questions (254 in `evals/router.jsonl`, the rest in other files of `evals/`):
+Qwen reads a short overview of what the documents and the sales database contain and answers with one letter, one per place (documents, orders, the conversation, other). That is a single step for the model, and the probability of each letter says how sure it is. Compared on 271 labelled questions (254 in `evals/questions/guard-and-router/router.jsonl`, the rest in other files of `evals/`):
 
 | Router | Right | Time per question |
 |---|---|---|
@@ -269,22 +270,24 @@ Each model has the better of two texts, a short one and the full overview; opend
 
 | Questions | Without names | With names: used |
 |---|---|---|
-| The 254 in `evals/router.jsonl` | 249 | **250** |
+| The 254 in `evals/questions/guard-and-router/router.jsonl` | 249 | **250** |
 | 110 new ones, `router_new.jsonl` | 99 | **102** |
 | 100 with names, `router_names.jsonl` | 87 | **96** |
 
-**Decision:** Qwen is the router for now: the most right answers, and no extra model. Its weak point is that it shares one GPU with all other Qwen calls, so under load a question waits for its route. A router should be fast, so the plan is a small model trained on our own questions (see "To improve later" in 4.10).
+**Used now:** only as a fallback. The input agent chooses the place of every part; the router takes the whole message if the agent handled nothing.
 
 #### Questions like an earlier one
 
-While the router decides, the Chat Service also looks for a similar question that was answered before, by any user (Qdrant collection `answered_questions`). What is reused is the way to the answer, never the answer itself: the checked SQL goes to the SQL agent as an example to adjust, and the document sections are read again. So the result is always fresh, and the rights of the user who asks now decide what they see.
+For every database or document part, the Chat Service looks for the same question answered before, by any user (Qdrant collection `answered_questions`). It is only used inside the place the input agent chose.
 
-- **Matching:** the embeddings pick the 5 closest questions and the cross-encoder confirms the best one (score 0.9 or higher). Embeddings alone can't tell a similar question from one that only looks like it.
-- **What is stored:** only questions whose answer passed its checks. A thumbs down takes it out again.
+- **Matching:** the embeddings pick the 5 closest questions, the cross-encoder the best one, and Qwen then says *same* or *different* with one letter. *Different* goes the normal way.
+- **Same, documents:** the saved answer is given again, if this user may read every document it cites and none of them changed.
+- **Same, database:** code puts the new names, numbers and years into the saved queries and runs them again. An old result is never reused. If that fails, the question goes the normal way.
+- **What is stored:** only questions whose answer passed its checks. A thumbs down takes it out again. Qdrant gets the vector, IDs and access labels; question, queries and answer are in PostgreSQL (`memory.answered_questions`).
 - **Masking:** names of customers, people, suppliers, products and places, and codes, years and numbers are replaced before saving, in the question and in its SQL: "How many orders did [customer] place in [year]?". If the list of names can't be loaded, nothing is stored.
-- **Who can use it:** questions asked by customers help everyone; questions asked by staff help staff only.
+- **Who can use it:** questions asked by customers help everyone. Document questions asked by staff help staff only; their database questions also help customers, if the queries use only tables that customers may read.
 
-`scripts/test_similar.py` measures it: 29 of 40 similar questions matched, none of the 5 look-alikes did, and 10 repeated questions took a median of 8.1 s instead of 9.7 s. A long analysis took 54 s instead of 109 s.
+`evals/scripts/test_same_question.py` measures the decision, `evals/scripts/test_similar.py` the search.
 
 #### Document agent
 
@@ -304,14 +307,14 @@ Switched off, as refinements: `SCORE_THRESHOLD=true` takes only passages above `
 
 The page shows each step in a progress bar, and each source expands to its passage.
 
-`scripts/test_document_chats.py` runs 152 messages in 25 realistic conversations; `scripts/test_document_rules.py` checks the rules without models (463 checks). Results and the reasons for this design: [capstone/README.md](../capstone/README.md), section 5. In short: the reranker ranks the right chunk first for 90% of answerable questions and in the top 5 for 96%, but its scores are too small to cut at; with the top 5 by rank and a rewrite on, 134 of 152 were right and all 22 questions without an answer were refused.
+`evals/scripts/test_document_agent.py` sends the document questions straight to this agent, so its score has no mistakes of the input agent in it. `evals/scripts/test_document_chats.py` runs 152 messages in 25 realistic conversations; `evals/scripts/test_document_rules.py` checks the rules without models (463 checks). Results and the reasons for this design: [capstone/README.md](../capstone/README.md), section 5. In short: the reranker ranks the right chunk first for 90% of answerable questions and in the top 5 for 96%, but its scores are too small to cut at; with the top 5 by rank and a rewrite on, 134 of 152 were right and all 22 questions without an answer were refused.
 
 ### 4.9 SQL agent
 
 The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from the Northwind database. It is a workflow with one agentic step: code runs the steps around it in a fixed order, and only the query loop lets the LLM choose its next tool.
 
-1. **Names** (code): which names in the question are in the database, and what they are ("Chai is a product, products.product_id = 1"). The plan and the agent get them with their ids.
-2. **Customer check** (customers only): does the question need other customers' data, or figures of the whole company? A separate LLM call answers before anything is planned. If so, it is refused.
+1. **Customer check** (customers only): does the question need other customers' data, or figures of the whole company? A separate LLM call answers before anything is planned. If so, it is refused.
+2. **Names** (code): which names in the question are in the database, and what they are ("Chai is a product, products.product_id = 1"). The plan and the agent get them with their ids.
 3. **Plan**: sees the names and purpose of every table and how the tables link (their foreign keys), but no columns, so it holds for 100 tables too. It always gives at least one lookup, at most 5. Each lookup says what it finds, the tables it reads in link order, and its measure (what is counted or added up, over which table's rows), in the user's words and never as columns. A request to change, cancel, create or delete something is flagged (`change_request`) and refused by code; the agent doesn't run.
 4. **Schema** (code): purpose, columns, types and keys of the planned tables. The agent starts with a fresh context that holds only these. A query on a table whose columns it hasn't seen is not run. `need_table` gets another table, once.
 5. **Query** (the agent): one query per lookup, all in one reply. It reads errors and repairs only the failed query, at most twice, with reasoning on for the repair only. If no column holds what is asked, it says so (`cannot_answer`) instead of answering with another column. Code decides that querying is done: every lookup has a result, and no result has a note for the agent (such as "join the name").
@@ -322,15 +325,15 @@ The **SQL Agent Service** (LangGraph, `src/sql_agent/`) answers questions from t
 - **Read-only, in three layers:** a parsed allowlist (one SELECT, known tables, columns and functions), a database role that can only read, and row-level security with an identity the role can't change. These block what is dangerous and nothing else. The SQL guard model (SQLQueryShield) was removed on 2026-12-23: it blocked a third of correct queries and missed `OR 1=1` and `UNION ... password_hash`, which the database alone refuses or keeps inside the user's rows.
 - **No invented numbers:** numbers and dates in an answer must come from a query result.
 - **Silent mistakes are caught in code:** counts and sums inflated by a join (also inside a subquery), revenue without the discount, date limits that cut off the last day, filters and periods nobody asked for, misspelled names, and a number where a name belongs ("shipper 1").
-- **Staff see all the work** as an expandable hint: every query with its result or error, and whether the code checks confirmed the answer. Customers don't.
+- **Everyone sees all the work** as an expandable hint: every query with its result or error, and whether the code checks confirmed the answer. A debug panel shows every step with its prompts. `IS_HIDDEN=true` in `.env` hides both from everyone.
 - **Column descriptions:** every table and column has a short description and an example value in the database, and the agent gets them with the schema ("There is no amount column: sales = unit_price * quantity * (1 - discount)"). Values for private columns are made up.
 - **Long lists:** a result returns at most 100 rows, and code adds the real total with a COUNT query. "Show all my orders" gives the total and the newest 10. A result of more than 100 rows for a question that asks for no list is a failed query, to be added up instead.
-- **Charts (`plot_data`):** code decides from a result's shape, without an LLM, whether it gets a chart: a time column with 1 to 3 number columns is a line (revenue per year), one name column with numbers and 2 to 20 rows is a bar (top 5 customers), anything else gets none. The chart holds the result's own numbers; every answered part returns its charts in `plots`. The frontend doesn't draw them yet.
+- **Charts (`plot_data`):** code decides from a result's shape, without an LLM, whether it gets a chart: a time column with 1 to 3 number columns is a line (revenue per year), one name column with numbers and 2 to 20 rows is a bar (top 5 customers), anything else gets none. The chart holds the result's own numbers; every answered part returns its charts in `plots`, and the frontend draws them (`Chart.tsx`).
 - **Time is limited:** a simple question has 20 s and 6 LLM calls, a broad one (2 or more lookups) 40 s and 8. Then the user gets the results so far and what is missing.
 - **"Last year" and "this year"** are given to the plan and the agent as plain years, from the simulated today.
 - One question runs at a time, because Qwen's context is shared.
 
-`scripts/test_sql_agent.py` tests the guardrails (219 checks), the database role (57), the mistake checks (56), the flow with a scripted LLM (152) and the charts (16), and real questions on Qwen: `live` (75) and `broad` (110 overviews, analyses and comparisons with 297 required facts). `holdout` (40) and `holdout_broad` (27) were written outside this project and run only when named. Facts are counted strictly next to the score. `scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
+`evals/scripts/test_sql_agent.py` tests the guardrails (219 checks), the database role (57), the mistake checks (56), the flow with a scripted LLM (152) and the charts (16), and real questions on Qwen: `live` (75) and `broad` (110 overviews, analyses and comparisons with 297 required facts). `holdout` (40) and `holdout_broad` (27) were written outside this project and run only when named. Facts are counted strictly next to the score. `evals/scripts/test_scope.py` measures the customer check on 144 questions, each asked twice:
 
 | Who decides | Right | Time |
 |---|---|---|
@@ -351,22 +354,23 @@ The holdout sets were used to find general weaknesses (plan measures, the writer
 
 ### 4.10 Conversations, feedback and logs
 
-The Backend saves every finished turn, including refused, blocked and failed ones, with everything that happened behind it. If saving fails, the user still gets the answer.
+The Backend saves every finished turn, including refused, blocked and failed ones, with everything that happened behind it. If saving fails, the user still gets the answer. If PostgreSQL is down, nobody can sign in or chat, and the user reads "The database is down at the moment, please try again later" (after at most 5 s).
 
 | Table | One row per | Holds |
 |---|---|---|
 | `memory.conversations` | conversation | owner, times, rating, summary of its older turns |
 | `memory.conversation_history` | turn | question, answer, thumbs, totals (time, tokens, cost), versions of the documents, database, models and settings |
 | `memory.user_facts` | fact | what the user said about themselves (subject, fact, when it changed); at most 20 per user, latest wins |
+| `memory.answered_questions` | answered question | the question and its queries or answer, without names, to help with a similar one; row-level security keeps staff ones from customers |
 | `logs.steps` | step of a turn | guard, route, search, LLM call, check, SQL part or SQL query: input, output, time, tokens, cost |
 | `logs.retrieved_passages` | passage found | rank at each search stage, became a source or not, cited or not |
-| `logs.judgements` | judged turn | rationale, pass or fail, cause |
+| `logs.judgements` | judged turn | rationale, good or bad, model, prompt version |
 
 - **Feedback:** thumbs up or down for every answer, and a rating of the conversation (good, bad, or skip) when the user ends it with "New conversation" or "Log out".
 - **End of a conversation:** when the user starts a new one, logs out or closes the page. It stays stored, but can't be reopened.
-- **Memory:** with every message, the model gets a summary of the previous conversations, a summary of this one's older turns, and the latest 5 turns word for word. At turn 15 that is a summary of turns 1 to 9, and turns 10 to 14. The messages are numbered, so that the model doesn't have to guess which one was the first or the last.
-- **Answers from memory:** the model first says which message is meant, copies it, answers, and only then judges whether the memory had the answer.
-- **Summaries** are lists of short notes: facts about the user, and questions with their results. The LLM labels what is in the new turns; code keeps what matters, so an old note can't get lost by being rewritten. A new fact replaces the one it contradicts. They are written in the background, or before the next answer if one isn't ready yet, so no turn is missing.
+- **Memory:** the input agent always gets the latest 3 turns word for word and the facts the user told us (at most 20). Once the turns before those pass about 1,000 tokens, they are compacted into a summary of questions with their answers.
+- **Older turns and earlier conversations** only come in when the input agent calls `fetch_memories`: this conversation's summary and older turns, or the one earlier conversation that fits best (20 closest by embedding, then the reranker, newer ones first when it is close). Qdrant holds only the vector of a summary, with the conversation ID, user, role and date; the text is read from PostgreSQL. Dates are shown as if today were the newest order date.
+- **Facts:** one LLM call finds them when turns are compacted and when a conversation ends. A new fact about the same subject replaces the old one.
 - **What the memory can't do:** change who the user is or what they may see. That comes only from the login token, and what users say about it is compared with that token. Blocked messages are never remembered.
 - **Access:** row-level security limits `memory` to the signed-in user; someone else's conversation looks like one that doesn't exist. The Backend can only add to `logs`, never read it.
 - **Rebuilding a prompt:** full prompts are not stored. Each turn keeps the prompt version (a hash) and the commit, and each step its input.
@@ -378,26 +382,32 @@ How to read the numbers:
 - Time to first token is per LLM call. The user sees an answer only once it is checked, so what they wait is the total time.
 - Memory and reasoning tokens are counted with Qwen's own tokenizer, because llama.cpp doesn't report them.
 
-`scripts/setup_memory_db.py` creates the tables, and `scripts/test_conversations.py` tests the bookkeeping with a fake LLM (107 checks). `scripts/test_memory.py` tests the memory with the real models: 92/101 answers from memory (69 before the messages were numbered), 27/32 on questions written afterwards (15 before), 10/10 summaries, and 13/13 replies in two long conversations. Claims about who the user is: 100/101. Most misses are "What did I ask before this?", which the model sometimes answers with all earlier questions.
+`scripts/setup_memory_db.py` creates the tables, and `evals/scripts/test_conversations.py` tests the bookkeeping with a fake LLM (107 checks). `evals/scripts/test_memory.py` tests the memory with the real models. On 2026-12-24 it got 29 of 39 right. The 10 misses: 2 lists of facts (a plan and a currency weren't kept), 3 summaries and 5 answers in a new conversation. Some of those follow from the first two; in others the input agent asked the documents or the database instead of the memory. The answers inside a running conversation were measured with an earlier memory design: 92 of 101 right, and 100 of 101 claims about who the user is.
 
 The LLM calls that run outside a turn, for summaries and document descriptions, are in `logs.background_calls`.
 
-#### Judge
+#### The three judges
 
-`uv run judge` scores saved answers (`src/judge/`). It is a batch job, meant for the end of the day, and not scheduled yet. Nobody waits for it, and answering a message doesn't depend on it.
+All three are batch jobs on answers that already exist (`src/judge/`). Nobody waits for them, and their time is in none of the latency, call or cost numbers of the assistant. For simplicity they use the same Qwen that writes the answers. They ask it directly, without the gateway's fallback, so no saved text leaves the computer.
 
-1. It takes answers of ended conversations that have no score yet, with the passages and query results the assistant had.
-2. Qwen lists every claim of the answer with the evidence for it, writes a rationale, and then says yes or no to three things: faithful, relevant, complete. It passes only if all three are yes, and one unsupported claim makes it unfaithful.
-3. If it fails, or the user gave a thumbs down, a second call looks for the cause.
+| Judge | Reads | Gives | Run |
+|---|---|---|---|
+| 1. SQL judge | a finished test run of the SQL agent: question, tables, queries, results, answer | faithful, relevant, complete | `uv run python evals/scripts/judge_agents.py sql` |
+| 2. Document judge | a finished test run of the document agent: question, passages, answer | faithful, relevant, complete | `uv run python evals/scripts/judge_agents.py documents` |
+| 3. User judge | a saved message and its answer, nothing else | rationale, then good or bad | `uv run judge` |
 
-The judge doesn't see the thumbs when it scores, so the two can be compared. It asks Qwen directly, without the gateway's fallback, so no saved conversation leaves the computer. Blocked messages, small talk, failures and answers from memory alone are not judged.
+- **Judges 1 and 2** measure the two agents. Faithful and relevant come from [RAGAS](https://docs.ragas.io): it splits the answer into claims and checks each against the context, and it compares the question with the one the answer would fit. Complete is our own yes/no question. The scores go to MLflow, the metrics matrix and the traces in Langfuse.
+- **Judge 3** stands in for the user. It doesn't see the thumb, so the two can be compared. It takes answers of ended conversations that have no verdict yet, is meant to run once a week, and isn't scheduled yet.
 
-`scripts/test_judge.py` checks the judge itself, on 105 answers whose right verdict is known, with real passages and query results: 100 right. It passed 1 of 63 wrong answers and failed 4 of 42 right ones, three of them answers that say the information isn't there. It takes about 7 s per answer.
+`evals/scripts/test_judge.py --final` checks judges 1 and 2 on 100 answers whose right verdict is known, with real passages and query results: 95 right. They passed none of the 59 wrong answers and failed 5 of the 41 right ones. Relevance isn't tested, because it has no yes or no. Judge 3 can't be tested this way: only real thumbs say what users like, so `uv run judge` prints how often it agrees with them.
 
-To improve later (decided, not built):
-- **Fine-tune the judge with LoRA.** The training data is the users' own ratings: the question, the answer, and whether it got a thumbs up or down. No reason is needed. Each round uses the latest rated messages, 50 up and 50 down picked at random from them, so it can be repeated as new ratings come in. The adapter is used by the judge only. The 105 cases of `scripts/test_judge.py` are never trained on: they show whether the new judge is better than the old one.
-- **Train our own router.** Either fine-tune a decision model, or train a small BERT classifier (fully or with LoRA) on our own questions. It gives a class and its probabilities in one pass on the CPU, so routing never waits for Qwen. It needs about 1,000 new training questions: the 271 test questions are never used for training. Qwen stays the second opinion when it is unsure. A document on a new topic means new questions and training again, while now only the overview has to change.
-- **Choose the documents first.** With many documents, a decision model could pick the likely ones from their descriptions before the search.
+Every statement of an answer is saved with its verdict and reason, together with the context, times and tokens, in `evals/results/` and in MLflow.
+
+Planned, not built:
+- **Fine-tune the user judge with LoRA** in a weekly batch job: 5–10% of the week's answers, with thumbs up and thumbs down but more of the thumbs up, so that it learns what users like and where answers fail. The adapter is used by this judge only.
+- **Alerts from its verdicts**, once it agrees with the thumbs often enough.
+
+To improve later: with many documents, choose the likely ones from their descriptions before the search.
 
 ### 4.11 Versions of prompts, data and scores
 
@@ -418,14 +428,13 @@ A score only means something together with the exact prompt and data it was meas
 
 | Prompt ID | What it does |
 |---|---|
-| `chat.input.understand` | Make the message complete, split it, and see what is missing (one call) |
-| `chat.input.agent` | The input agent, with tools (`INPUT_FLOW=agent`) |
-| `chat.input.rewrite` | Make the latest message understandable on its own, with the memory |
-| `chat.input.split` | One related request or several separate ones? |
-| `chat.input.route` | Documents, orders, the conversation or other? One letter |
-| `chat.input.clarify` | Does a question name everything its answer depends on? |
+| `chat.input.agent` | Decide what happens with every part of a message, with tools |
+| `chat.input.route` | Fallback: documents, orders, the conversation or other? One letter |
+| `chat.input.rewrite`, `chat.input.split`, `chat.input.clarify`, `chat.input.understand` | Earlier versions of the input step. Not used by default |
 | `chat.memory.answer` | Answer from the conversations, short |
-| `chat.memory.summarize` | Add turns to a summary, in the background |
+| `chat.memory.summarize` | Add turns to a summary |
+| `chat.memory.facts` | Find what the user said about themselves |
+| `chat.memory.same_subject` | Does a new fact replace a kept one? |
 | `chat.documents.reuse` | Does an earlier answer fit this question? One letter |
 | `chat.documents.rewrite` | Ask the same in other words, for a second search (`REWRITE=true` only) |
 | `chat.documents.answer` | Judge the sources and write the answer with quotes and citations |
@@ -438,8 +447,8 @@ A score only means something together with the exact prompt and data it was meas
 | `sql.agent.answer` | Write queries and check that their results answer the question |
 | `sql.answer.write` | Write the answer from the question and the query results only |
 | `ingestion.document.describe` | Describe an uploaded document, for the admin to review |
-| `judge.answer.score` | Judge a saved answer: rationale, then three yes/no scores |
-| `judge.answer.cause` | Find what went wrong with an answer that failed or got a thumbs down |
+| `judge.agent.complete` | SQL and document judge: is every part of the question answered? |
+| `judge.user.verdict` | User judge: rationale, then thumbs up or down |
 | `decision.scope.check` | The customer check by OpenDecider-nano. Off by default |
 | `embedding.query.prefix` | Put before every question that is embedded for a search |
 
@@ -462,21 +471,21 @@ They are in `src/monitoring/`, with their settings in `config/`. The assistant w
 |---|---|---|---|
 | message received | role and length | | |
 | security guard | passed | blocked, or a score of at least half the limit | guard down |
-| rewrite and split | number of parts | | no result |
-| router | the place, and how sure | unsure | model down |
+| input agent | number of parts and their places | ran out of calls | no result |
+| router (fallback) | the place, and how sure | unsure | model down |
 | similar question | found or not; led to the answer | did not lead to an answer, so the normal way was taken | search failed |
 | path | from the memory, starting from a similar question, or the normal way | | |
 | customer check | only the customer's own data | refused: about other customers | no result |
 | documents | answered from N sources | only after searching again, or nothing found | service down |
 | database | answered with N queries | a query was corrected, not confirmed, refused, or not in the data | no answer, or service down |
-| memory | answered | not in the memory, so the router tries another place | service down |
+| memory | answered | not in the memory, and the assistant says so | service down |
 | answer | time, tokens, how full the context window was | backup model, context window over 75%, or the user left | failed, or context window exceeded |
 | saved | conversation and turn | | not saved |
 
 Grey lines say what is being done right now.
 
 - **No texts:** Grafana's database login sees only views with numbers (`scripts/setup_monitoring_db.py`), and the services don't log messages or answers. The last line of a track has the conversation ID and turn, under which the texts are in PostgreSQL. The one exception is an unexpected crash, whose error text may quote a value.
-- **Alerts** are only shown inside Grafana:
+- **Alerts** (17) are only shown inside Grafana:
 
 | Alert | When |
 |---|---|
@@ -485,13 +494,43 @@ Grey lines say what is being done right now.
 | A service is down | no answer for 1 minute |
 | The context window is almost full | an LLM call used more than 90% |
 | Many messages look like attacks | the guard stopped more than 3 in 10 minutes |
-| An unsafe query was stopped | any in 10 minutes |
 | Many failed sign-ins | more than 10 in 10 minutes |
 | Many thumbs down | more than 5 in 24 hours |
 | Answers are slow | half of those in 30 minutes took more than 1 minute |
 | Answers fail | more than 2 in 10 minutes |
 | GPU memory is almost full | over 95% for 5 minutes |
 | Many errors in the logs | more than 20 in 10 minutes |
+| The input agent doesn't finish | more than 2 messages in 10 minutes |
+| A hop is over its latency budget | its P95 of the last hour |
+| Answers are over their latency budget | P95 of the last hour above 30 s |
+| Drift: users ask what the tests don't cover | the median message of a day is less than 60% like its closest test question |
+| Drift: fewer thumbs up | 10 points below the 30 days before |
+| Drift: the input agent finishes less often | more than 10% of a day's runs didn't finish |
+
+**Metrics matrix:** the latest test run of the input agent, document agent, SQL agent, combiner and the whole system in one table: score, release gate, P50 and P95 with the budget, LLM calls, tokens, KV cache and cost. The numbers come from MLflow (`src/prompt_tracking/matrix.py`). Grafana shows them in *Metrics matrix*, next to the live counters of the SQL agent and the combiner; `uv run python evals/scripts/metrics_matrix.py` writes them to [capstone/metrics.md](../capstone/metrics.md).
+
+| Row | Test |
+|---|---|
+| Input agent | `evals/scripts/test_input_agent.py --final` |
+| Document agent | `evals/scripts/test_document_agent.py --final`, then `evals/scripts/judge_agents.py documents` |
+| SQL agent | `evals/scripts/test_sql_agent.py final`, then `evals/scripts/judge_agents.py sql` |
+| Combiner | `evals/scripts/test_combine.py --final` |
+| Judges of the two agents | `evals/scripts/test_judge.py --final` |
+| Whole system | `evals/scripts/test_input_flow.py --final`: routing, and the final answers against `evals/questions/whole-system/input_flow_answers.jsonl` |
+
+Everything for the evaluation is in `evals/`:
+
+| Folder | What is in it |
+|---|---|
+| `questions/` | the test questions with their expected results, one folder per area |
+| `gates/` | the release gates, and the cases of the final runs |
+| `scripts/` | the tests, the judges of the two agents, the metrics matrix and the release gate |
+| `results/` | every saved run with all its steps |
+| `sources/` | raw question lists and earlier versions |
+
+The cases of the final runs are in `evals/gates/final_samples.json`: 100 per component, 40 messages for the whole system. Every case is saved with all its steps in `evals/results/` and attached to its run in MLflow.
+
+Runs with only some of the questions (`--limit`, `--chats`, `--first`) are saved as `<test>-short`, so they never count as the latest score.
 
 ### 4.13 Running it
 
@@ -523,14 +562,19 @@ Each service can also be started on its own:
 | Prometheus, Loki, Alloy, Grafana | `uv run prometheus-svc`, `loki-svc`, `alloy-svc`, `grafana-svc` | 9090, 3100, 12345, 3000 |
 | Frontend | `npm run dev` (from `poc/src/frontend/`, after `npm install`) | 5173 |
 
-`uv run python scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks the fallback LLM on OpenRouter).
+`uv run python evals/scripts/test_guard_and_router.py` measures the guards and the router on labelled examples (`--compare-fallback` also asks the fallback LLM on OpenRouter).
 
 The measurement scripts print a progress bar and keep the latest status in `storage/progress.txt`.
 
-One-time setup:
+One-time setup, in this order. It needs PostgreSQL, `llama-server` on the PATH, and the model file `Qwen3.5-4B-Q4_K_M.gguf`.
 
+- Create `.env` in the repo root:
+  - needed: `PG_SUPERUSER_PASSWORD` (your PostgreSQL password), `JWT_SECRET` (a long random text) and `QWEN_GGUF_PATH` (where the model file is);
+  - optional: `OPENROUTER_API_KEY` (the fallback), and `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` (traces);
+  - the setup scripts add the passwords of the limited database logins.
+- `uv run python scripts/setup_db.py`: creates the database, the app's login, the Northwind tables and the users.
 - `uv run python scripts/setup_documents_db.py`: creates the registry tables.
-- `uv run python scripts/setup_memory_db.py`: creates the conversation tables. `scripts/test_conversations.py` tests them (no models needed).
+- `uv run python scripts/setup_memory_db.py`: creates the conversation tables. `evals/scripts/test_conversations.py` tests them (no models needed).
 - `uv run python scripts/setup_sql_agent_role.py`: creates the SQL agent's read-only database role. Run it again after `setup_db.py`.
 - `uv run python scripts/setup_monitoring_db.py`: creates the limited database logins of Grafana and the judge. Run it after `setup_memory_db.py`.
 - `uv run python scripts/install_monitoring.py`: downloads Prometheus, Loki, Alloy and Grafana (about 780 MB) into `storage/monitoring` and checks them against their published checksums. Without it, everything else still runs.

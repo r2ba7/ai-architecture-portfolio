@@ -11,6 +11,7 @@ find():  embeddings pick the closest questions, the cross-encoder the best one. 
 Stored:  only checked answers (for a whole analysis, see _learn_queries), and without names, codes
          and numbers (names.py), so nobody sees who or what another user asked about. A new question
          is compared the same way, which also finds more. A thumbs down takes a turn out again.
+         Qdrant gets the vector, IDs and flags; the texts are in PostgreSQL (memory.answered_questions).
 
 Who can be helped by a question:
     level "all"    asked by a customer: everyone
@@ -180,11 +181,17 @@ class SimilarQuestions:
             score_threshold=settings.SIMILAR_MIN_COSINE, with_payload=True)).points
         if not points:
             return None
-        ranked = await self.services.rerank(wanted, [p.payload["question"] for p in points])
+        texts = await self.services.answered(role, [str(p.id) for p in points])
+        points = [p for p in points if str(p.id) in texts]
+        if not points:
+            return None
+        ranked = await self.services.rerank(wanted, [texts[str(p.id)]["question"] for p in points])
         best, score = ranked[0]
         if score < settings.SIMILAR_MIN_SCORE:
             return None
-        return _match(points[best], score, question, names)
+        point = points[best]
+        return _match(point.model_copy(update={"payload": point.payload | texts[str(point.id)]}),
+                      score, question, names)
 
     # --- remember ---
 
@@ -194,17 +201,18 @@ class SimilarQuestions:
         names = await self.names.get()  # without the names nothing is stored
         answered = [clean for a in answered if (clean := without_names(a, names))]
         vectors = await asyncio.gather(*(self.services.embed_query(a.question) for a in answered))
+        # Sending a turn again replaces its points instead of adding them twice.
+        ids = [str(uuid.uuid5(conversation_id, f"{turn}:{i}")) for i in range(len(answered))]
         points = [
-            models.PointStruct(
-                # Sending a turn again replaces its points instead of adding them twice.
-                id=str(uuid.uuid5(conversation_id, f"{turn}:{i}")), vector=vector,
-                payload={
-                    "conversation_id": str(conversation_id), "turn": turn, "usable": True,
-                    "level": _level(role, a),
-                    "by_customer": role == "customer", **a.model_dump(mode="json")})
-            for i, (a, vector) in enumerate(zip(answered, vectors))
+            models.PointStruct(id=id_, vector=vector, payload={
+                "conversation_id": str(conversation_id), "turn": turn, "usable": True,
+                "level": _level(role, a), "by_customer": role == "customer", "copy_of": a.copy_of})
+            for id_, a, vector in zip(ids, answered, vectors)
         ]
         if points:
+            await self.services.save_answered(role, [
+                {"id": id_, "conversation_id": str(conversation_id), "turn": turn, "level": _level(role, a),
+                 "saved": a.model_dump(mode="json")} for id_, a in zip(ids, answered)])
             await self._write(self.qdrant.upsert(self.collection, points, wait=True))
 
     async def set_usable(self, conversation_id: UUID, turn: int, usable: bool) -> None:
@@ -228,6 +236,7 @@ class SimilarQuestions:
         await self._write(self.qdrant.delete(
             self.collection, points_selector=models.FilterSelector(
                 filter=_points_of(conversation_id)), wait=True))
+        await self.services.forget_answered(str(conversation_id))
 
     @staticmethod
     async def _write(request) -> None:

@@ -5,7 +5,7 @@ wording depends on it: PostgreSQL hides other customers' rows whatever the answe
 
 The options matter: with two of them ("own data or product catalog" / "other customers"),
 OpenDecider-nano said "own" to nearly everything and got 31 of 58 questions right. With these
-four topics it got 53, and was sure of none of the wrong ones (scripts/test_scope.py).
+four topics it got 53, and was sure of none of the wrong ones (evals/scripts/test_scope.py).
 """
 
 from typing import Any

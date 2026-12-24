@@ -1,5 +1,6 @@
 """Request and response models of the SQL agent."""
 
+from datetime import date
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
@@ -179,6 +180,7 @@ class AskOut(BaseModel):
 
 class NamesOut(BaseModel):
     names: dict[str, list[str]]  # what they are, e.g. "customer" -> every name of that kind
+    today: date  # the SQL agent's "today", so both agents mean the same day
 
 
 class ColumnOut(BaseModel):

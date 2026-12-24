@@ -378,8 +378,8 @@
     {
       "id": 8,
       "type": "stat",
-      "title": "Judge: passed",
-      "description": "Faithful, relevant and complete. From the batch job (uv run judge).",
+      "title": "User judge: good",
+      "description": "Share of answers the user judge calls good: it gets only the message and the answer, and expects a thumbs up or down. From the batch job (uv run judge).",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres"
@@ -1441,7 +1441,7 @@
       "targets": [
         {
           "refId": "A",
-          "rawSql": "SELECT date_trunc('day', created_at) AS time, avg(thumb) AS \"Thumbs up\", avg(passed) AS \"Judge: passed\" FROM (SELECT created_at, (feedback = 'up')::int AS thumb, NULL::int AS passed FROM reporting.answers UNION ALL SELECT created_at, NULL, passed::int FROM reporting.judgements) q WHERE $__timeFilter(created_at) GROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT date_trunc('day', created_at) AS time, avg(thumb) AS \"Thumbs up\", avg(passed) AS \"User judge: good\" FROM (SELECT created_at, (feedback = 'up')::int AS thumb, NULL::int AS passed FROM reporting.answers UNION ALL SELECT created_at, NULL, passed::int FROM reporting.judgements) q WHERE $__timeFilter(created_at) GROUP BY 1 ORDER BY 1",
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
@@ -1502,7 +1502,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Judge: passed"
+              "options": "User judge: good"
             },
             "properties": [
               {
@@ -1811,7 +1811,7 @@
       "id": 40,
       "type": "timeseries",
       "title": "Question drift, per day",
-      "description": "How alike each message is to its closest test question (cosine). Falling lines: users ask things the tests don't cover, so the test scores say less. Needs scripts/index_test_questions.py.",
+      "description": "How alike each message is to its closest test question (cosine). Falling lines: users ask things the tests don't cover, so the test scores say less. Needs evals/scripts/index_test_questions.py.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -2851,13 +2851,406 @@
       }
     },
     {
+      "id": 60,
+      "type": "row",
+      "title": "Metrics matrix",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 103,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 61,
+      "type": "table",
+      "title": "Metrics matrix: latest test run of each component",
+      "description": "From MLflow, updated whenever a test saves its score. Gate: the minimum in evals/gates/release_gates.json. An empty cell was not measured in the latest run; 0 tests: not run yet.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (component, metric) (assistant_matrix)",
+          "instant": true,
+          "format": "table",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "rowField": "component",
+            "columnField": "metric",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "component\\metric": "Component"
+            },
+            "indexByName": {
+              "component\\metric": 0,
+              "Score": 1,
+              "Gate": 2,
+              "Tests": 3,
+              "P50 (s)": 4,
+              "P95 (s)": 5,
+              "Budget (s)": 6,
+              "LLM calls": 7,
+              "Tokens in": 8,
+              "Tokens cached": 9,
+              "Tokens out": 10,
+              "Context P95": 11,
+              "KV P95 (MiB)": 12,
+              "Cost ($)": 13,
+              "Failed steps": 14
+            },
+            "excludeByName": {}
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 104,
+        "w": 24,
+        "h": 12
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "custom": {
+            "minWidth": 70
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Component"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 260
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Score"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tests"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tokens in"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tokens cached"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tokens out"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Context P95"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "KV P95 (MiB)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed steps"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cost ($)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 5
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 62,
+      "type": "timeseries",
+      "title": "SQL agent: parts, per hour",
+      "description": "By status, and whether the code checks confirmed the answer.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status, verdict) (increase(assistant_sql_parts_total[1h]))",
+          "legendFormat": "{{status}} {{verdict}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 116,
+        "w": 8,
+        "h": 8
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 63,
+      "type": "timeseries",
+      "title": "SQL agent: queries, per hour",
+      "description": "Queries it tried; an error is repaired or tried again.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (increase(assistant_sql_queries_total[1h]))",
+          "legendFormat": "{{result}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 116,
+        "w": 8,
+        "h": 8
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 64,
+      "type": "timeseries",
+      "title": "Combined replies, per hour",
+      "description": "combined: one text. The others are under headings: long answers, the LLM was unavailable, or code rejected its text.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (increase(assistant_combined_replies_total[1h]))",
+          "legendFormat": "{{result}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 116,
+        "w": 8,
+        "h": 8
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 22,
       "type": "row",
       "title": "Track of each message, and security",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 103,
+        "y": 124,
         "w": 24,
         "h": 1
       },
@@ -2884,7 +3277,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 104,
+        "y": 125,
         "w": 24,
         "h": 14
       },
@@ -2925,7 +3318,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 118,
+        "y": 139,
         "w": 8,
         "h": 8
       },
@@ -2995,7 +3388,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 118,
+        "y": 139,
         "w": 8,
         "h": 8
       },
@@ -3080,7 +3473,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 118,
+        "y": 139,
         "w": 8,
         "h": 8
       },
@@ -3136,7 +3529,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 126,
+        "y": 147,
         "w": 24,
         "h": 1
       },
@@ -3164,7 +3557,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 127,
+        "y": 148,
         "w": 8,
         "h": 8
       },
@@ -3220,7 +3613,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 127,
+        "y": 148,
         "w": 8,
         "h": 8
       },
@@ -3283,7 +3676,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 127,
+        "y": 148,
         "w": 8,
         "h": 8
       },
@@ -3352,7 +3745,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 135,
+        "y": 156,
         "w": 24,
         "h": 1
       },
@@ -3380,7 +3773,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 136,
+        "y": 157,
         "w": 8,
         "h": 8
       },
@@ -3467,7 +3860,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 136,
+        "y": 157,
         "w": 16,
         "h": 8
       },
@@ -3507,7 +3900,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 144,
+        "y": 165,
         "w": 24,
         "h": 12
       },

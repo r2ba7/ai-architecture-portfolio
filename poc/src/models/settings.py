@@ -51,13 +51,13 @@ OPENROUTER_MODEL_ID = os.getenv("OPENROUTER_MODEL_ID", "google/gemini-3.1-flash-
 # SQLQueryShield blocked a third of correct queries and missed tautologies; sqlglot + PostgreSQL block it).
 # Revisions are pinned, so a changed upstream repo can't silently change a security check.
 # Input guard: its 8-bit ONNX file, run without PyTorch. Chosen over PIGuard and Fortress-XS on
-# data/guard_messages.jsonl (scripts/compare_guards.py, storage/logs/compare-guards.txt).
+# evals/sources/guard_messages.jsonl (evals/scripts/compare_guards.py, storage/logs/compare-guards.txt).
 INPUT_GUARD_MODEL_ID = os.getenv("INPUT_GUARD_MODEL_ID", "Horizon-Labs/prompt-injection-guard-small")
 INPUT_GUARD_REVISION = os.getenv("INPUT_GUARD_REVISION", "e06f9626dc214338093993e1ac7a6bc687b1a555")  # v2.7.2
 INPUT_GUARD_FILE = os.getenv("INPUT_GUARD_FILE", "onnx/model_quantized.onnx")
 INPUT_GUARD_THREADS = int(os.getenv("INPUT_GUARD_THREADS", "4"))
 GUARD_THRESHOLD = float(os.getenv("GUARD_THRESHOLD", "0.5"))  # unsafe from this score up
-GUARD_DEVICE = os.getenv("GUARD_DEVICE", "cpu")  # or "cuda"; for Classifier in scripts/compare_guards.py
+GUARD_DEVICE = os.getenv("GUARD_DEVICE", "cpu")  # or "cuda"; for Classifier in evals/scripts/compare_guards.py
 GUARD_PORT = int(os.getenv("GUARD_PORT", "8006"))
 
 # Decision Service (GPU): answers typed questions with probabilities, used to route messages

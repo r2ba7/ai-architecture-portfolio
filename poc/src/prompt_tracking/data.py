@@ -1,6 +1,6 @@
 """The data that scores depend on, as lines of text, so that every edit can be seen and compared.
 
-    evals/<name>.jsonl   one line per test question with its expected result
+    evals/questions/<area>/<name>.jsonl   one line per test question with its expected result
     documents            one line per document that can be searched now
     database             per Northwind table: its number of rows and a fingerprint of them, its
                          columns with their descriptions, and the rules on who sees which rows
@@ -41,12 +41,19 @@ def eval_lines(path: Path) -> list[str]:
             for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def eval_path(name: str) -> Path:
+    """Every file has its own name, so its folder is only for people. If it doesn't exist: where it was looked for."""
+    folder = settings.EVALS_DIR / "questions"
+    return next(folder.rglob(f"{name}.jsonl"), folder / f"{name}.jsonl")
+
+
 def eval_data(name: str, lines: list[str]) -> Data:
-    return Data(name, f"poc/evals/{name}.jsonl", lines)
+    path = eval_path(name)
+    return Data(name, f"poc/evals/{path.relative_to(settings.EVALS_DIR).as_posix()}", lines)
 
 
 def eval_files() -> list[Data]:
-    return [eval_data(p.stem, eval_lines(p)) for p in sorted(settings.EVALS_DIR.glob("*.jsonl"))]
+    return [eval_data(p.stem, eval_lines(p)) for p in sorted((settings.EVALS_DIR / "questions").rglob("*.jsonl"))]
 
 
 def _connect() -> psycopg.Connection:

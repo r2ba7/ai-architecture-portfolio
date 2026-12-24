@@ -14,23 +14,24 @@ load_dotenv(ROOT / ".env")
 
 
 # Latency budget: the time the slowest 5% of messages may take per hop (seconds, the hop's steps of
-# one message added up). Grafana alerts when a hop's P95 goes over its budget. PROPOSED from the
-# 100-message run on Qwen (2026-12-22, measured P95 in the comments); rewrite, router and combine
-# were not in that run.
+# one message added up). Grafana alerts when a hop's P95 goes over its budget. From the final runs of
+# 2026-12-23 plus a margin (measured P95 in the comments); the router and rewrite steps were not in them.
+# The judges have no budget: they run offline.
 HOP_BUDGETS_S = {
-    "prompt_injection": 0.2,   # guard, 0.05
-    "input_agent": 4.0,        # 3.3
+    "prompt_injection": 0.2,   # guard, 0.03
+    "input_agent": 10.0,       # 8.3
     "router": 1.0,             # not measured
-    "similar_question": 0.3,   # 0.16
-    "document_search": 0.5,    # embedding + BM25 + reranker, 0.22
-    "compare": 0.5,            # 0.3
+    "similar_question": 0.3,   # 0.15
+    "document_search": 0.5,    # embedding + BM25 + reranker, 0.21
+    "compare": 0.5,            # 0.32
     "rewrite": 2.0,            # not measured
-    "write_answer": 12.0,      # 10.0
-    "verify_answer": 12.0,     # 10.9
-    "sql_agent": 40.0,         # one part, 38.2
-    "combine": 5.0,            # not measured
+    "write_answer": 12.0,      # 9.8
+    "verify_answer": 12.0,     # 10.6
+    "sql_agent": 18.0,         # one part, 15.8
+    "combine": 6.0,            # 4.8 in whole messages, 3.1 alone
 }
-ANSWER_BUDGET_S = 45.0  # the whole answer, 39.2
+DOCUMENT_AGENT_BUDGET_S = 15.0  # its search, writing and check together, 12.6
+ANSWER_BUDGET_S = 30.0  # the whole answer, 27.9
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,10 @@ class Settings:
     jwt_expire_minutes: int = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
     cookie_name: str = "access_token"
     cookie_secure: bool = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+
+    # The steps behind an answer: the debug panel with every step and its prompts, and the SQL queries.
+    # Shown to everyone; IS_HIDDEN=true hides them from everyone.
+    is_hidden: bool = os.getenv("IS_HIDDEN", "false").lower() == "true"
 
     # Ingestion Service (admin-only document management is forwarded there)
     ingestion_url: str = os.getenv("INGESTION_URL", "http://127.0.0.1:8004")

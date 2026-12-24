@@ -86,7 +86,7 @@ def _how(item: LookupPlan, work: Workspace) -> str:
 async def about_others(run: RunContext, config: RunnableConfig) -> bool | None:
     """The database hides other customers' rows, so "the best customer" would always be the one
     asking. Such a question must be refused instead. A call of its own, because as one more field of
-    the plan it was right less often (scripts/test_scope.py). None: the LLM can't say
+    the plan it was right less often (evals/scripts/test_scope.py). None: the LLM can't say
     it, so the agent decides."""
     run.on_stage("explore")
     if not settings.SCOPE_BY_DECISION_MODEL:

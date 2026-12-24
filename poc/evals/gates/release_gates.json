@@ -1,0 +1,23 @@
+{
+  "final-input-agent": {
+    "metric": "score",
+    "minimum": 0.82
+  },
+  "final-document-agent": {
+    "metric": "score",
+    "minimum": 0.9
+  },
+  "final-sql-agent": {
+    "metric": "score",
+    "minimum": 0.84
+  },
+  "final-combiner": {
+    "run": "qwen",
+    "metric": "score",
+    "minimum": 0.87
+  },
+  "final-whole-system": {
+    "metric": "score",
+    "minimum": 0.825
+  }
+}

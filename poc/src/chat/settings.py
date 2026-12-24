@@ -36,7 +36,7 @@ RRF_K = int(os.getenv("RRF_K", "60"))  # the usual constant of reciprocal rank f
 RERANK_LIMIT = int(os.getenv("RERANK_LIMIT", "10"))  # fused candidates sent to the reranker
 MAX_SOURCES = int(os.getenv("MAX_SOURCES", "5"))  # passages given to the LLM, at most
 # Cross-encoder score a passage needs. A search always finds something, also when nothing fits.
-# Measured with scripts/test_chat.py: low, because a right passage in other words scores low too.
+# Measured with evals/scripts/test_chat.py: low, because a right passage in other words scores low too.
 PASSAGE_MIN_SCORE = float(os.getenv("PASSAGE_MIN_SCORE", "0.005"))
 # Off: no score is needed, the best MAX_SOURCES by rank go to the writer, which says itself if they
 # don't answer. Measured on the document test set: the reranker puts the right chunk first for 90% of
@@ -66,7 +66,7 @@ MEMORY_CANDIDATES = int(os.getenv("MEMORY_CANDIDATES", "20"))  # closest summari
 
 # Questions answered before, to reuse the way to their answer (similar.py)
 QUESTIONS_COLLECTION = os.getenv("QUESTIONS_COLLECTION", "answered_questions")
-# The questions the tests use, for question drift (drift.py, scripts/index_test_questions.py).
+# The questions the tests use, for question drift (drift.py, evals/scripts/index_test_questions.py).
 TEST_QUESTIONS_COLLECTION = os.getenv("TEST_QUESTIONS_COLLECTION", "test_questions")
 EMBEDDING_DIM = ingestion_settings.EMBEDDING_DIM
 SIMILAR_CANDIDATES = int(os.getenv("SIMILAR_CANDIDATES", "5"))  # closest ones, for the cross-encoder
@@ -105,7 +105,8 @@ ANSWER_MAX_TOKENS = int(os.getenv("ANSWER_MAX_TOKENS", "900"))  # answer with it
 # Several answers in one reply (combine.py). Longer ones stay under their headings: writing them all
 # again would take long.
 COMBINE_MAX_CHARS = int(os.getenv("COMBINE_MAX_CHARS", "3000"))
-# The gateway provider that writes them: Gemini on OpenRouter (50/50 on the combine test, Qwen 44/50:
-# it copied "no answer" without saying for which question).
-COMBINE_PROVIDER = os.getenv("COMBINE_PROVIDER", "openrouter")
+# Empty: Qwen, and Gemini only if Qwen can't answer, as for every other step. "openrouter": always Gemini.
+# On 50 cases of the combine test Qwen got 44 right, Gemini 50: Qwen copied "no answer" without saying for
+# which question.
+COMBINE_PROVIDER = os.getenv("COMBINE_PROVIDER", "")
 COMBINE_MAX_TOKENS = int(os.getenv("COMBINE_MAX_TOKENS", "1200"))

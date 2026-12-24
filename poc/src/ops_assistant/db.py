@@ -3,12 +3,16 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from psycopg import AsyncConnection
-from psycopg_pool import AsyncConnectionPool
+from psycopg import AsyncConnection, OperationalError
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from .config import settings
 
-pool = AsyncConnectionPool(settings.db_conninfo, min_size=1, max_size=10, open=False)
+# timeout: how long a request waits for a connection, so a user soon hears that the database is down.
+pool = AsyncConnectionPool(settings.db_conninfo, min_size=1, max_size=10, open=False, timeout=5)
+
+DATABASE_DOWN = "The database is down at the moment, please try again later"
+DATABASE_DOWN_ERRORS = (OperationalError, PoolTimeout)
 
 
 @asynccontextmanager

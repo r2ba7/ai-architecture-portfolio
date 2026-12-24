@@ -4,7 +4,7 @@
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-1" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;strokeColor=#9DB8F2;strokeWidth=1;fontSize=13;fontColor=#1B1F24;fillColor=#EEF4FF;" value="Operations Assistant&lt;div&gt;(Services, Database, Documents)&lt;/div&gt;" vertex="1">
+        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-1" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;strokeColor=#9DB8F2;strokeWidth=1;fontSize=13;fontColor=#1B1F24;fillColor=#EEF4FF;" value="Operations Assistant&lt;div&gt;(Services, Self-hosted Qwen,&lt;br&gt;Databases, Documents)&lt;/div&gt;" vertex="1">
           <mxGeometry height="260" width="260" x="270" y="230" as="geometry" />
         </mxCell>
         <mxCell id="p9Vgv_mzBUbfGhgfG0w5-6" edge="1" parent="1" source="p9Vgv_mzBUbfGhgfG0w5-2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#8A94A6;strokeWidth=1.25;fontSize=11;fontColor=#5A626E;defaultLabelBackgroundColor=page;labelPadding=0 4;startSize=8;endArrow=blockThin;endFill=1;endSize=7;" target="p9Vgv_mzBUbfGhgfG0w5-1" value="">
@@ -25,23 +25,23 @@
         <mxCell id="p9Vgv_mzBUbfGhgfG0w5-4" parent="1" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;labelPerimeter=1;strokeColor=#9DB8F2;strokeWidth=1;fontSize=13;fontColor=#1B1F24;fillColor=#EEF4FF;" value="Customer" vertex="1">
           <mxGeometry height="60" width="30" x="120" y="460" as="geometry" />
         </mxCell>
-        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-10" parent="1" style="swimlane;swimlaneCorners=1;fontStyle=0;childLayout=stackLayout;horizontal=1;startSize=30;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=1;marginBottom=0;whiteSpace=wrap;html=1;strokeColor=#D5DAE1;strokeWidth=1;fontSize=13;fontColor=#1B1F24;fillColor=#F7F8FA;" value="LLM Providers" vertex="1">
+        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-10" parent="1" style="swimlane;swimlaneCorners=1;fontStyle=0;childLayout=stackLayout;horizontal=1;startSize=30;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=1;marginBottom=0;whiteSpace=wrap;html=1;strokeColor=#D5DAE1;strokeWidth=1;fontSize=13;fontColor=#1B1F24;fillColor=#F7F8FA;" value="External providers" vertex="1">
           <mxGeometry height="90" width="190" x="600" y="315" as="geometry" />
         </mxCell>
-        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-11" parent="p9Vgv_mzBUbfGhgfG0w5-10" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=4;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;fontSize=13;fontColor=#1B1F24;" value="Self-hosted Qwen" vertex="1">
+        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-11" parent="p9Vgv_mzBUbfGhgfG0w5-10" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=4;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;fontSize=13;fontColor=#1B1F24;" value="OpenRouter API (Gemini)" vertex="1">
           <mxGeometry height="30" width="190" y="30" as="geometry" />
         </mxCell>
-        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-12" parent="p9Vgv_mzBUbfGhgfG0w5-10" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=4;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;fontSize=13;fontColor=#1B1F24;" value="Openrouter API (Gemini)" vertex="1">
+        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-12" parent="p9Vgv_mzBUbfGhgfG0w5-10" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=4;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;fontSize=13;fontColor=#1B1F24;" value="Langfuse (optional)" vertex="1">
           <mxGeometry height="30" width="190" y="60" as="geometry" />
         </mxCell>
-        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-14" edge="1" parent="1" source="p9Vgv_mzBUbfGhgfG0w5-1" style="endArrow=none;html=1;rounded=1;strokeColor=#8A94A6;strokeWidth=1.25;fontSize=11;fontColor=#5A626E;defaultLabelBackgroundColor=page;labelPadding=0 4;edgeStyle=orthogonalEdgeStyle;startSize=8;endSize=7;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" target="p9Vgv_mzBUbfGhgfG0w5-10" value="">
+        <mxCell id="p9Vgv_mzBUbfGhgfG0w5-14" edge="1" parent="1" source="p9Vgv_mzBUbfGhgfG0w5-1" style="endArrow=blockThin;endFill=1;html=1;rounded=1;strokeColor=#8A94A6;strokeWidth=1.25;fontSize=11;fontColor=#5A626E;defaultLabelBackgroundColor=page;labelPadding=0 4;edgeStyle=orthogonalEdgeStyle;startSize=8;endSize=7;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" target="p9Vgv_mzBUbfGhgfG0w5-10" value="">
           <mxGeometry height="50" relative="1" width="50" x="-0.5652" as="geometry">
             <mxPoint x="450" y="440" as="sourcePoint" />
             <mxPoint x="500" y="390" as="targetPoint" />
           </mxGeometry>
         </mxCell>
         <mxCell id="p9Vgv_mzBUbfGhgfG0w5-15" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;strokeColor=#2D7600;strokeWidth=1;arcSize=18;fontSize=13;fontColor=#ffffff;fillColor=none;gradientColor=default;" value="" vertex="1">
-          <mxGeometry height="460" width="780" x="30" y="150" as="geometry" />
+          <mxGeometry height="320" width="320" x="240" y="200" as="geometry" />
         </mxCell>
         <mxCell id="p9Vgv_mzBUbfGhgfG0w5-16" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;fontSize=13;fontColor=#1B1F24;" value="C1" vertex="1">
           <mxGeometry height="30" width="60" x="100" y="100" as="geometry" />

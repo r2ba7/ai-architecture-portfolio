@@ -56,6 +56,10 @@ def saved(conversation_id: UUID, turn: int) -> None:
           conversation_id=str(conversation_id), turn=turn)
 
 
+def database_down() -> None:
+    track("saved", "ERROR", "the database is down: nothing was answered")
+
+
 def not_saved(conversation_id: UUID, error: Exception) -> None:
     track("saved", "ERROR", f"could not be saved: {type(error).__name__}",
           conversation_id=str(conversation_id))

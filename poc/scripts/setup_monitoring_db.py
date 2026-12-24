@@ -66,7 +66,7 @@ FROM logs.background_calls;
 
 CREATE VIEW reporting.judgements AS
 SELECT h.created_at, j.judged_at, c.role, h.metadata->>'outcome' AS outcome, h.feedback,
-    j.passed, j.faithful, j.relevant, j.complete, j.cause, j.model, j.prompt_version
+    j.passed, j.model, j.prompt_version
 FROM logs.judgements j
 JOIN memory.conversation_history h USING (conversation_id, turn)
 JOIN memory.conversations c USING (conversation_id);

@@ -1,11 +1,11 @@
 """Question drift: how close each new message is to the questions the tests use.
 
-Every score was measured on the test questions (evals/, data/input_flow.jsonl). If users start to
+Every score was measured on the test questions (evals/, evals/questions/whole-system/input_flow.jsonl). If users start to
 ask things that are far from all of them, the scores say less about what users get. So each
 message is compared, in the background, with its closest test question (cosine of the embeddings),
 and only that number goes to Prometheus: no text, no id.
 
-The test questions are put in Qdrant by scripts/index_test_questions.py. Without that collection
+The test questions are put in Qdrant by evals/scripts/index_test_questions.py. Without that collection
 nothing is measured.
 """
 
@@ -40,7 +40,7 @@ class QuestionDrift:
         try:
             if not await self.qdrant.collection_exists(settings.TEST_QUESTIONS_COLLECTION):
                 if not self._missing_said:
-                    log.warning("No question drift: run scripts/index_test_questions.py")
+                    log.warning("No question drift: run evals/scripts/index_test_questions.py")
                     self._missing_said = True
                 return
             self._missing_said = False

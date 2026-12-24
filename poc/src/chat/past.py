@@ -3,9 +3,9 @@
 When a conversation ends, the Backend writes its summary (short lines: what the user said about
 themselves, each answered question with its answer) and hands it over here.
 
-save():  the whole summary is stored in Qdrant as ONE point with one vector, with its owner
-         (username + role) and the time the conversation ended. A conversation's new summary
-         replaces its old one.
+save():  the whole summary becomes ONE point with one vector in Qdrant, with the conversation's ID,
+         its owner (username + role) and the time it ended. Its text stays in PostgreSQL
+         (memory.conversations) and is read from there. A new summary replaces the old vector.
 fetch(): the ONE conversation that fits best:
          - topic: the MEMORY_CANDIDATES most similar summaries by embedding, reranked against the
            user's own message (a one-word topic barely tells summaries apart; the full question
@@ -20,7 +20,7 @@ which come from the login token.
 """
 
 import time
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from qdrant_client import AsyncQdrantClient, models
@@ -34,9 +34,10 @@ INDEXES = {"username": models.PayloadSchemaType.KEYWORD, "role": models.PayloadS
 DAY_S = 86_400
 
 
-def as_text(payload: dict) -> str:
-    return MEMORY_TEXTS["past"].format(
-        date=datetime.fromtimestamp(payload["at"]).strftime("%Y-%m-%d"), summary=payload["summary"])
+def as_text(at: float, summary: str, today: date) -> str:
+    """With the day of the conversation, counted back from the date that counts as today."""
+    ago = date.today() - datetime.fromtimestamp(at).date()
+    return MEMORY_TEXTS["past"].format(date=(today - ago).isoformat(), summary=summary)
 
 
 class PastConversations:
@@ -70,7 +71,7 @@ class PastConversations:
             await self.qdrant.upsert(self.collection, [models.PointStruct(
                 id=str(conversation_id), vector=vector,
                 payload={"username": username, "role": role, "conversation_id": str(conversation_id),
-                         "summary": summary, "at": at.timestamp()})], wait=True)
+                         "at": at.timestamp()})], wait=True)
         except ServiceError:
             raise
         except Exception as e:  # the client raises several unrelated exception types
@@ -78,9 +79,10 @@ class PastConversations:
 
     # --- fetch ---
 
-    async def fetch(self, username: str, role: str, topic: str = "", days: int = 0,
-                    exclude: str | None = None, question: str = "") -> str:
+    async def fetch(self, username: str, role: str, customer_id: str | None, today: date,
+                    topic: str = "", days: int = 0, exclude: str | None = None, question: str = "") -> str:
         """The best-fitting earlier conversation, as text; empty if there is none.
+        today: the date that counts as today, for the date shown with it.
         exclude: the conversation going on now. question: the user's message, for the reranker
         (the topic if not given)."""
         must = [models.FieldCondition(key="username", match=models.MatchValue(value=username)),
@@ -95,8 +97,10 @@ class PastConversations:
                 points = (await self.qdrant.query_points(
                     self.collection, query=await self.services.embed_query(topic), query_filter=owner,
                     limit=settings.MEMORY_CANDIDATES, with_payload=True)).points
+                texts = await self._texts(username, role, customer_id, points)
+                points = [p for p in points if str(p.id) in texts]
                 order = await self.services.rerank(question.strip() or topic,
-                                                   [p.payload["summary"] for p in points]) if points else []
+                                                   [texts[str(p.id)] for p in points]) if points else []
                 age = lambda i: max(0.0, now - points[i].payload["at"]) / DAY_S  # noqa: E731
                 best = sorted(order, reverse=True,
                               key=lambda x: x[1] * 0.5 ** (age(x[0]) / settings.MEMORY_HALF_LIFE_DAYS))
@@ -105,8 +109,14 @@ class PastConversations:
                 ranked, _ = await self.qdrant.scroll(
                     self.collection, scroll_filter=owner, limit=1,
                     order_by=models.OrderBy(key="at", direction=models.Direction.DESC), with_payload=True)
+                texts = await self._texts(username, role, customer_id, ranked)
+                ranked = [p for p in ranked if str(p.id) in texts]
         except ServiceError:
             raise
         except Exception as e:
             raise ServiceError("Vector DB", e) from e
-        return as_text(ranked[0].payload) if ranked else ""
+        return as_text(ranked[0].payload["at"], texts[str(ranked[0].id)], today) if ranked else ""
+
+    async def _texts(self, username: str, role: str, customer_id: str | None, points: list) -> dict[str, str]:
+        """The summaries of these points, by id. One that was deleted is missing."""
+        return await self.services.summaries(username, role, customer_id, [str(p.id) for p in points]) if points else {}

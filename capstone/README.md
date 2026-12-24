@@ -1,6 +1,6 @@
-# Operations Assistant — Capstone design record
+# Operations Assistant: design record
 
-What is designed, built and measured so far, and what is still open. This is the source for the architecture document, the slides and the demos. The full details of each part are in [poc/README.md](../poc/README.md).
+What was designed, built and measured, and why. The [architecture document](architecture-document.md) is the summary, with [supplementary materials](supplementary-materials.md); the details of each part are in [poc/README.md](../poc/README.md); all scores are in [metrics.md](metrics.md).
 
 Domain: **Internal Operations Assistant**: policy Q&A over company documents, plus read-only order lookups in the Northwind database. Three actors: Admin, Employee, Customer.
 
@@ -8,16 +8,15 @@ Domain: **Internal Operations Assistant**: policy Q&A over company documents, pl
 
 | Part | Status |
 |---|---|
-| Data sources | Done |
-| Offline ingestion (batch) | Done |
-| Model services and where they run | Done |
-| LLM Gateway and Decision Gateway, with fallbacks | Done |
-| Embedding and reranker services | Done |
-| Document agent | Done: final design below |
-| SQL agent | Built and measured; the broad-question test is not finished |
-| Conversations, memory, feedback, logs, judge, monitoring, versions | Built (see poc/README.md, 4.10–4.12) |
-| Input flow (guard → understand → route → clarify) | **Not finished** |
-| Online retrieval as a whole (the full path of a user's message) | **Not finished**: it depends on the input flow |
+| Data sources, ingestion, model services, gateway | Done |
+| Input agent, document agent, SQL agent, combiner | Done |
+| Memory, feedback, logs, monitoring, versions | Done |
+| Three judges (SQL, documents, user) | Work; started by hand, no schedule yet |
+| Diagrams C1, C2, C3 | Done |
+| Architecture document | Written, with the values of the final runs |
+| Final test runs | Done: 100 questions per component, 40 messages for the whole system |
+| Slides, PDF of the document | Done |
+| Demo video | To do |
 
 ## 1. Data sources
 
@@ -41,9 +40,9 @@ Every model is its own service with a health check. On the PoC laptop (RTX 3060,
 | Embedding | BAAI/bge-base-en-v1.5, 768 dimensions | CPU | ingestion and search: one model version for both |
 | Reranker | BAAI/bge-reranker-base (cross-encoder) | GPU, fp16 | ordering the search results |
 | Guard | Horizon-Labs prompt-injection-guard-small (8-bit ONNX) | CPU | prompt injection in messages |
-| Decision (off) | OpenDecider-nano | GPU | was the router; Qwen with one letter is better (259/271 against 232) |
+| Decision (off) | OpenDecider-nano | GPU | was the router; Qwen was better (259/271 against 232) |
 
-Model revisions are pinned. Swapping a model is a setting (`*_MODEL_ID`).
+The guard's model revision is pinned; those of the embedding model and reranker are not yet. Swapping a model is a setting (`*_MODEL_ID`).
 
 ## 3. Gateways and fallbacks
 
@@ -51,7 +50,7 @@ Model revisions are pinned. Swapping a model is a setting (`*_MODEL_ID`).
 - **Decision Gateway** (`POST /v1/decisions`): OpenDecider-nano, then Jev on OpenRouter. Off: not used now.
 - **No gateway** for the embedding, reranker and guard services: they have no other provider. The caller checks their health. If the guard is down, nothing passes.
 - **Lost GPU:** the gateway notices when Qwen's graphics card is lost and marks Qwen unhealthy ("start Qwen again"). The reranker then answers 503 until it is restarted.
-- The judge asks Qwen directly, never the fallback, so no saved conversation leaves the computer.
+- The judges ask Qwen directly, never the fallback, so no saved conversation leaves the computer.
 
 ## 4. Offline ingestion (batch)
 
@@ -62,7 +61,7 @@ Admins upload PDFs; the Ingestion Service makes them searchable. Details: poc/RE
 3. **Parse:** Docling for layout, PyMuPDF for fonts and bookmarks. Heading levels come from bookmarks, else font sizes, else numbering. Only the structure is kept; navigation, page headers and footers, icons and tag links are dropped. Links become plain-text links.
 4. **Normalize:** NFKC, quotes, dashes, invisible characters, hyphenation, whitespace.
 5. **Chunk:** a section that fits stays one chunk; larger ones are split recursively (paragraph → line → sentence → clause → word), at most 350 BGE tokens with ~40 overlap. Each chunk is embedded with its heading path, within 512 tokens.
-6. **Index:** dense vectors for chunks; BM25 for every level (chunk, section, document title), with a node's own heading counted 3 times. Qdrant holds vectors and ids only; the text is in object storage.
+6. **Index:** dense vectors for chunks; BM25 for every level (chunk, section, document title), with a node's own heading counted 3 times. Qdrant holds vectors and ids only, never text: document text is in object storage, conversation summaries and answered questions are in PostgreSQL.
 7. **Versions:** a changed file is a new version that goes live when it is done; the old one's vectors are removed. Same file → skipped, unless re-ingesting is forced.
 8. **Checks:** `verify_ingestion.py` re-scans every chunk and compares every line of the PDF with what was stored.
 
@@ -86,7 +85,7 @@ search → top 5 by rank → write the answer → verify → reply
 
 **Why no rewrite:** to keep the load down. Measured with the rewrite on, it ran for 24 of 152 messages, made each about 6 s slower, and added 3 answers.
 
-### Results (152 messages in 25 realistic conversations, `scripts/test_document_chats.py`)
+### Results (152 messages in 25 realistic conversations, `evals/scripts/test_document_chats.py`)
 
 | Version | Right | Median time | Notes |
 |---|---|---|---|
@@ -96,26 +95,50 @@ search → top 5 by rank → write the answer → verify → reply
 | **Top 5 by rank, writer's "not found" retried once with a rewrite** | **134** | 10.1 s | all 22 questions without an answer refused |
 | Final design: the same without the rewrite | about 131 (not run: the 3 answers the rewrite added drop out) | lower | |
 
-The misses are mostly from the input flow (questions asked back, taken for small talk, or rewritten wrongly), not from the search.
+These runs used the input flow of that time. Most misses came from there, not from the search. The final run (2026-12-23) asked the document agent 100 questions directly: 90 right, P95 12.6 s.
 
 ### How to refine it later (built, switched off)
 
 1. **Top K above a threshold instead of always top K** (`SCORE_THRESHOLD=true`): fewer sources for the writer, so faster and fewer tokens. It needs a threshold set for this reranker on more questions; 0.0005–0.001 kept 93–95% of the right chunks.
 2. **Rewrite the question when nothing is found** (`REWRITE=true`): the LLM writes the question in 4 other ways, each is searched, the results are fused by RRF and the top 5 go to the writer once more.
-3. **Fine-tune or swap the cross-encoder** only if the ranking itself gets worse on new questions: today the ranking is good, and only its scores are badly scaled.
+3. **Swap the cross-encoder** only if the ranking itself gets worse on new questions: today the ranking is good, and only its scores are badly scaled.
 
-## 6. Input flow (not finished)
+## 6. Input agent (final design)
 
-Guard → understand the message with the memory → split it into questions → route each (documents, orders, the conversation, other) → ask back if a question is incomplete.
+Guard → input agent → each part goes to its place → one reply.
 
-- **Now:** one structured LLM call (`one_step`), plus a code handshake: a short reply that names what we asked for ("Chai", "order 10248") is filled into the open question without an LLM call. The router service stays.
-- **Measured on 100 realistic messages:** one call + handshake 79/100, the call takes 1.9 s median (3.2 s max). An input agent with tools: 73 with reasoning off; 86 with reasoning on, but 7.7 s median and up to 28 s, too slow for a 3–6 s budget.
-- **Weak spots:** self-introductions asked back instead of ignored, questions about the conversation, follow-ups taken for small talk, complete document questions asked back.
-- **Our conclusion:** a stronger model, or a strong agent at the start, would solve the input flow: reasoning alone took the same 4B model from 73 to 86. On this GPU it is too slow, so the fixes are in code and prompts for now.
+1. **Guard:** a small classifier checks the message for attacks. If it is down, nothing passes.
+2. **Input agent** (at most 5 LLM calls, usually 1 or 2): it knows the latest 3 turns, the facts about the user, an open question if there is one, and the names in the message that are in the database. Every part of the message gets exactly one tool:
 
-## 7. Still open
+| Tool | For |
+|---|---|
+| `send_to_database` | a value, list, date or count from the records |
+| `send_to_documents` | a rule or policy |
+| `reply` | small talk, or a question about the user or earlier conversations |
+| `ask_user` | a question that misses what it depends on |
+| `discard` | insults, changes to data, off-topic requests; with a short reply |
+| `fetch_memories` | older turns and earlier conversations, when needed |
 
-- Finish the input flow: fixes for follow-ups taken for small talk, and for complete document questions that are asked back.
-- The similar-question search before the SQL agent and the document agent: built, not tested with the current flow.
-- The SQL agent's broad-question test.
-- A rerun of the document test after the input fixes.
+3. **Code checks:** no meaningful word is left without a tool, one tool per part, and no own reply to a question that names a product, supplier or shipper.
+4. **If it handles nothing,** the router places the whole message.
+
+**Measured:** 82 of 100 in the final run, P95 7.5 s.
+
+## 7. SQL agent (final design)
+
+Customer check → plan → write queries → check → run → write the answer → check the numbers.
+
+- **Small steps, small contexts:** the plan sees only table names and links. The writer of the queries sees only the columns of the planned tables. The writer of the answer sees only the question and the results.
+- **Safety:** an allowlist, a role that can only read, and row-level security. There is no guard model for SQL: the one we tried blocked 118 of 345 correct queries.
+- **Mistakes that don't raise an error** are caught in code: totals inflated by a join, revenue without the discount, a filter nobody asked for.
+- **Charts** are chosen by code from the shape of the result.
+
+**Measured during development:** 71 of 75, 37 of 40 on the second set, and 21 of 27 on broad questions. **Final run (2026-12-23):** 84 of 100: 69 of 80 normal and 15 of 20 broad questions, P95 15.8 s.
+
+## 8. Combiner
+
+Only used when a message has several answers. Qwen writes them as one reply; code then compares numbers and sources, and shows the answers under separate headings if anything was lost or added. On 50 cases Qwen got 44 right and Gemini 50. In the final run Qwen got 87 of 100. We still use Qwen, so that the answers don't leave the computer; Gemini is only the fallback.
+
+## 9. Still open
+
+The to-do list is in the [supplementary materials](supplementary-materials.md#s1-use-cases-and-to-do-list). The latency budgets and release gates are proposals, set from the final runs.

@@ -208,17 +208,20 @@ class Langfuse:
         root.end(at(duration_ms))
 
     async def send_feedback(self, conversation_id: UUID, turn: int, up: bool) -> None:
-        """Never raises. Sending it again replaces the earlier one."""
+        await self.send_score("thumbs", conversation_id, turn, up)
+
+    async def send_score(self, name: str, conversation_id: UUID, turn: int, value: bool) -> None:
+        """thumbs, or the judge's verdict. Never raises. Sending it again replaces the earlier one."""
         if not self._http:
             return
         trace = trace_id(conversation_id, turn)
         try:
             r = await self._http.post("/api/public/scores", json={
-                "id": f"thumbs-{trace}", "traceId": trace, "name": "thumbs",
-                "value": int(up), "dataType": "BOOLEAN"})
+                "id": f"{name}-{trace}", "traceId": trace, "name": name,
+                "value": int(value), "dataType": "BOOLEAN"})
             r.raise_for_status()
         except httpx.HTTPError as e:
-            log.warning("Feedback could not be sent to Langfuse: %s", type(e).__name__)
+            log.warning("The score %s could not be sent to Langfuse: %s", name, type(e).__name__)
 
 
 langfuse = Langfuse()

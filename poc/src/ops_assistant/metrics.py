@@ -69,6 +69,12 @@ COMPACTED_TOKENS = Counter("assistant_compacted_tokens", "Estimated tokens of th
 # used (its answer or query was built on) or fell_back (tried, then answered the normal way).
 SIMILAR = Counter("assistant_similar_questions", "What a part got from earlier answered questions",
                   ["place", "result"])
+# The SQL agent (sql_agent/), from the parts and queries it reports. "approved": the code checks
+# confirmed the answer.
+SQL_PARTS = Counter("assistant_sql_parts", "Parts answered by the SQL agent", ["status", "verdict"])
+SQL_QUERIES = Counter("assistant_sql_queries", "Queries it tried", ["result"])
+# Several answers as one reply (chat/combine.py). All but "combined" are given under headings.
+COMBINED = Counter("assistant_combined_replies", "How several answers became one reply", ["result"])
 INPUT_ENDS = ("finished", "not_finished", "router")
 INPUT_ACTIONS = ("database", "documents", "reply", "ask", "discard")
 NO_MEMORIES = "Nothing found in the user's conversations."
@@ -94,6 +100,13 @@ for _result in ("done", "no_summary", "failed"):
 for _place in ("documents", "database"):
     for _result in ("none", "different", "used", "fell_back"):
         SIMILAR.labels(_place, _result)
+for _status in ("answered", "refused", "unanswerable", "failed"):
+    for _verdict in ("approved", "no_verdict"):
+        SQL_PARTS.labels(_status, _verdict)
+for _result in ("ok", "error"):
+    SQL_QUERIES.labels(_result)
+for _result in ("combined", "long", "unavailable", "rejected"):
+    COMBINED.labels(_result)
 for _provider in ("qwen", "openrouter"):
     for _kind in TOKEN_KINDS:
         TOKENS.labels(_kind, _provider)
@@ -108,6 +121,8 @@ def count_answer(role: str, metadata: dict[str, Any], steps: list[dict[str, Any]
     count_input_agent(steps)
     count_output_checks(steps)
     count_similar(metadata.get("parts", []))
+    count_sql(steps)
+    count_combined(steps)
 
 
 def hop_of(step: dict[str, Any]) -> str | None:
@@ -140,6 +155,20 @@ def count_similar(parts: list[dict[str, Any]]) -> None:
         else:
             result = "different" if part.get("reuse") == "different" else "none"
         SIMILAR.labels(part["place"], result).inc()
+
+
+def count_sql(steps: list[dict[str, Any]]) -> None:
+    for step in steps:
+        if step["kind"] == "sql_part":
+            SQL_PARTS.labels(step["output"].get("status", "failed"), step["output"].get("verdict", "no_verdict")).inc()
+        elif step["kind"] == "sql_query":
+            SQL_QUERIES.labels("error" if step["error"] else "ok").inc()
+
+
+def count_combined(steps: list[dict[str, Any]]) -> None:
+    for step in steps:
+        if step["kind"] == "combine" and (result := step["output"].get("result")):
+            COMBINED.labels(result).inc()
 
 
 def count_output_checks(steps: list[dict[str, Any]]) -> None:

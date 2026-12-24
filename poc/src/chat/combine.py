@@ -1,9 +1,9 @@
 """One reply from the answers to several questions.
 
     put_together    code numbers the sources throughout and puts each answer under its heading
-    Combiner        Gemini (settings.COMBINE_PROVIDER) writes these answers as one text. Code compares it with them: every number
+    Combiner        Qwen (settings.COMBINE_PROVIDER) writes these answers as one text. Code compares it with them: every number
                     and source must still be there and none may be new. If anything is different, or
-                    Gemini doesn't answer, the user gets the version with headings.
+                    the LLM doesn't answer, the user gets the version with headings.
 """
 
 import logging
@@ -78,25 +78,27 @@ def difference(reply: str, sections: list[Section]) -> str:
 
 class Combiner:
     def __init__(self, build_llm: Callable[..., GatewayChat]) -> None:
-        self._combine = LLMStep("combine", COMBINE, partial(build_llm, provider=settings.COMBINE_PROVIDER),
+        self._combine = LLMStep("combine", COMBINE, partial(build_llm, provider=settings.COMBINE_PROVIDER or None),
                                 settings.COMBINE_MAX_TOKENS)
 
-    async def __call__(self, message: str, sections: list[Section]) -> str:
+    async def __call__(self, message: str, sections: list[Section]) -> tuple[str, str]:
+        """The reply, and how it was made: combined, or under headings because the answers are long, the
+        LLM is unavailable, or code rejected its text."""
         plain = with_headings(sections)
         with stage("one reply from several answers") as line:
             if len(plain) > settings.COMBINE_MAX_CHARS:
                 line.set("INFO", "long answers stay under their headings")
-                return plain
+                return plain, "long"
             try:
                 result = await self._combine(
                     {"answers": len(sections)}, message=message, answers=as_input(sections))
             except ServiceError as e:
                 log.error("%s: %r", e, e.__cause__)
                 line.set("ERROR", "the LLM is unavailable, so each answer is under its heading")
-                return plain
+                return plain, "unavailable"
             problem = difference(result.reply, sections) if result else "no valid result"
             if problem:
                 line.set("WARNING", f"rejected ({problem}), so each answer is under its heading")
-                return plain
+                return plain, "rejected"
             line.set("INFO", f"{len(sections)} answers in one text, all numbers and sources kept")
-            return result.reply.strip()
+            return result.reply.strip(), "combined"

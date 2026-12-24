@@ -14,9 +14,11 @@ without them the question means nothing.
 
 import asyncio
 import difflib
+import logging
 import re
 import time
 import unicodedata
+from datetime import date
 
 import sqlglot
 from sqlglot import exp
@@ -25,7 +27,9 @@ from sqlglot.errors import SqlglotError
 from sql_agent.schemas import FoundName
 
 from . import settings
-from .clients import Services
+from .clients import ServiceError, Services
+
+log = logging.getLogger("chat")
 
 NUMBER = re.compile(r"(?<![\w\[])\d[\d,.:/-]*\b")
 YEAR = re.compile(r"(19|20)\d\d")
@@ -42,6 +46,7 @@ HARMLESS = re.compile(
     r"(19|20)\d\d(-\d\d(-\d\d)?)?([ T][\d:.+]+)?|(%-?[A-Za-z]|[:/. -])+"
     r"|(?i:day|week|month|quarter|year|dow|doy)s?|%?")
 SIMILAR_SPELLING = 0.8
+RETRY_S = 60  # after a failed refresh of the names; the last list stays in use
 
 
 def fold(text: str) -> str:
@@ -152,13 +157,27 @@ class NameList:
     def __init__(self, services: Services) -> None:
         self._services = services
         self._names: Names | None = None
+        self._today: date | None = None
         self._until = 0.0
         self._lock = asyncio.Lock()
 
     async def get(self) -> Names:
-        """Raises ServiceError if there is no list yet and the SQL agent can't be reached."""
+        """If the SQL agent can't be reached, the last list stays in use, so document questions still
+        work. Raises ServiceError only if there is no list yet."""
         async with self._lock:
             if self._names is None or time.monotonic() > self._until:
-                self._names = Names(await self._services.names())
-                self._until = time.monotonic() + settings.NAMES_REFRESH_S
+                try:
+                    names, self._today = await self._services.names_and_today()
+                    self._names = Names(names)
+                    self._until = time.monotonic() + settings.NAMES_REFRESH_S
+                except ServiceError as e:
+                    if self._names is None:
+                        raise
+                    log.warning("The names could not be refreshed, the last list stays in use: %r", e)
+                    self._until = time.monotonic() + RETRY_S
             return self._names
+
+    async def today(self) -> date:
+        """The date that counts as today, the same one as the SQL agent's."""
+        await self.get()
+        return self._today

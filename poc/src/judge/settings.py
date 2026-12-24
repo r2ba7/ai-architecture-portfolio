@@ -1,8 +1,7 @@
-"""Settings of the judge, read from the repo-root .env."""
+"""Settings of the judges, read from the repo-root .env."""
 
 import os
 
-from ingestion.settings import STORAGE_DIR  # noqa: F401  the passages are read from there
 from models import settings as model_settings
 
 # Qwen directly, not through the LLM Gateway: that falls back to OpenRouter, and saved conversations
@@ -24,5 +23,3 @@ TIMEOUT_S = float(os.getenv("JUDGE_TIMEOUT_S", "180"))
 # In characters, about 3 per token for text with many numbers. All of it must fit in 8,192 tokens.
 MAX_EVIDENCE_CHARS = int(os.getenv("JUDGE_MAX_EVIDENCE_CHARS", "12000"))
 MAX_ANSWER_CHARS = int(os.getenv("JUDGE_MAX_ANSWER_CHARS", "4000"))
-MAX_EARLIER_CHARS = int(os.getenv("JUDGE_MAX_EARLIER_CHARS", "700"))  # of each earlier message and answer
-EARLIER_TURNS = int(os.getenv("JUDGE_EARLIER_TURNS", "2"))

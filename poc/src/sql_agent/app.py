@@ -54,9 +54,10 @@ async def health(request: Request) -> HealthOut:
 
 @app.get("/names", response_model=NamesOut)
 async def names(request: Request) -> NamesOut:
-    """Every name in the database. Only for the Chat Service, which hides them in stored questions."""
+    """Every name in the database, and the date that counts as today. Only for the Chat Service."""
     try:
-        return NamesOut(names=await request.app.state.agent.names())
+        agent = request.app.state.agent
+        return NamesOut(names=await agent.names(), today=await agent.database.today())
     except DEPENDENCY_ERRORS as e:
         raise _unavailable(_dependency(e)) from e
 
