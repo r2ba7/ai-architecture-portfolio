@@ -29,9 +29,27 @@ An assistant that answers policy questions from company documents and looks up o
 
 ## Run it
 
-You need Windows, Python 3.12 with [`uv`](https://docs.astral.sh/uv/), Node.js, PostgreSQL, and llama.cpp (`llama-server` on the PATH) with the model file `Qwen3.5-4B-Q4_K_M.gguf`. An NVIDIA GPU with 6 GB is strongly recommended.
+You need Windows. An NVIDIA GPU with 6 GB is strongly recommended.
 
 ### 1. Set up, once
+
+Install or download:
+
+| What | Where |
+|---|---|
+| Python 3.12 or newer, with `uv` | [docs.astral.sh/uv](https://docs.astral.sh/uv/) |
+| Node.js 20.19 or newer | [nodejs.org](https://nodejs.org) |
+| PostgreSQL, running on port 5432 | [postgresql.org](https://www.postgresql.org/download/windows/) |
+| llama.cpp, runs the language model | `winget install ggml.llamacpp` |
+| The language model, 2.7 GB | [Qwen3.5-4B-Q4_K_M.gguf](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/main/Qwen3.5-4B-Q4_K_M.gguf) |
+| Qdrant 1.20.4, the vector database | [Windows zip](https://github.com/qdrant/qdrant/releases/download/v1.20.4/qdrant-x86_64-pc-windows-msvc.zip); put `qdrant.exe` in `poc/qdrant/bin/` |
+
+Get the code:
+
+```
+git clone https://github.com/r2ba7/ai-architecture-portfolio.git
+cd ai-architecture-portfolio
+```
 
 Create `.env` in the root of the repo:
 
@@ -57,9 +75,9 @@ uv run python scripts/setup_monitoring_db.py
 uv run python scripts/install_monitoring.py
 ```
 
-The last one downloads Grafana, Prometheus, Loki and Alloy (about 780 MB). Without it, everything else still runs.
+The setup scripts add the passwords they create to `.env`. The last one downloads Grafana, Prometheus, Loki and Alloy (about 780 MB). Without it, everything else still runs.
 
-Start everything, and leave this terminal open:
+Start everything, and leave this terminal open. The first start takes longer, because it downloads the smaller models:
 
 ```
 uv run python scripts/start_all.py
@@ -100,6 +118,14 @@ npm run dev
 ```
 
 Then open http://localhost:5173. The demo accounts are `admin`, `employee`, and one per customer, such as `ALFKI`; the password of all of them is `password`.
+
+### 5. Look behind it
+
+| What | Address | Login |
+|---|---|---|
+| Grafana: dashboards, alerts and logs (Loki) | http://localhost:3000 | `admin`, with `GRAFANA_ADMIN_PASSWORD` from `.env` |
+| MLflow: test results and versions | http://localhost:5000 | none |
+| Prometheus: the raw numbers | http://localhost:9090 | none |
 
 ## Earlier assignments
 

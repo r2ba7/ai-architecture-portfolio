@@ -567,7 +567,7 @@ Each service can also be started on its own:
 
 The measurement scripts print a progress bar and keep the latest status in `storage/progress.txt`.
 
-One-time setup, in this order. It needs PostgreSQL, `llama-server` on the PATH, and the model file `Qwen3.5-4B-Q4_K_M.gguf`.
+One-time setup, in this order. It needs PostgreSQL, `llama-server` on the PATH, the model file `Qwen3.5-4B-Q4_K_M.gguf`, and `qdrant.exe` in `poc/qdrant/bin/`. The download links are in the [main README](../README.md#1-set-up-once).
 
 - Create `.env` in the repo root:
   - needed: `PG_SUPERUSER_PASSWORD` (your PostgreSQL password), `JWT_SECRET` (a long random text) and `QWEN_GGUF_PATH` (where the model file is);
