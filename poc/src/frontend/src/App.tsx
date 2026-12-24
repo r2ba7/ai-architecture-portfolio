@@ -76,7 +76,7 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
     <div className="center">
       <div className="toggle-corner"><ThemeToggle /></div>
       <form className="card login" onSubmit={submit}>
-        <h1>Operations Assistant</h1>
+        <h1>Musa3id</h1>
         <p className="muted">Sign in to continue</p>
         <input placeholder="Username" value={username} autoFocus autoComplete="username"
           onChange={(e) => setUsername(e.target.value)} />
@@ -312,7 +312,7 @@ function Chat({ user, onLogout }: { user: User; onLogout: () => void }) {
     <div className="chat-row">
       <div className="chat">
         <header>
-          <strong>Operations Assistant</strong>
+          <strong>Musa3id</strong>
           <div className="header-right">
             {/* Not while an answer is being made: it belongs to this conversation. */}
             <button type="button" className="header-btn secondary" disabled={busy || turns === 0}

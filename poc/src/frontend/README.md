@@ -1,6 +1,6 @@
 # Frontend
 
-The web page of the Operations Assistant: React, TypeScript and Vite. It talks only to the Backend (`/api`, port 8000).
+The web page of Musa3id: React, TypeScript and Vite. It talks only to the Backend (`/api`, port 8000).
 
 | File | What it does |
 |---|---|

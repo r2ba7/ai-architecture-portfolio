@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
     await pool.close()
 
 
-app = FastAPI(title="Operations Assistant — Backend", lifespan=lifespan)
+app = FastAPI(title="Musa3id — Backend", lifespan=lifespan)
 measure(app)
 app.include_router(auth.router)
 app.include_router(chat.router)

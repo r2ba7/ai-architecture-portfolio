@@ -1,4 +1,4 @@
-# Operations Assistant: design record
+# Musa3id: design record
 
 What was designed, built and measured, and why. The [architecture document](architecture-document.md) is the summary, with [supplementary materials](supplementary-materials.md); the details of each part are in [poc/README.md](../poc/README.md); all scores are in [metrics.md](metrics.md).
 

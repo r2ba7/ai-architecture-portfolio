@@ -1,10 +1,10 @@
-# Operations Assistant — PoC
+# Musa3id — PoC
 
 Design choices for the capstone, recorded as they are decided.
 
 ## 1. System Context (C1)
 
-System name: **Operations Assistant**. In [C1](../capstone/diagrams/C1.drawio.png), the system is one box holding all services, the database, the documents and the self-hosted Qwen. Around it are the actors (Admin, Employee, Customer) and the external providers (OpenRouter, and Langfuse if turned on).
+System name: **Musa3id**, an operations assistant. In [C1](../capstone/diagrams/C1.drawio.png), the system is one box holding all services, the database, the documents and the self-hosted Qwen. Around it are the actors (Admin, Employee, Customer) and the external providers (OpenRouter, and Langfuse if turned on).
 
 ### 1.1 Users (actors)
 
